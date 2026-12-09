@@ -81,15 +81,17 @@ test('mock MCP transport discovers tools at runtime', async () => {
   const catalogue = await client.listTools();
   assert.ok(Array.isArray(catalogue.tools));
   assert.ok(catalogue.tools.every(tool => typeof tool.name === 'string'));
-  for (const name of ['search_restaurants', 'get_restaurant_menu', 'search_menu']) {
+  for (const name of ['search_restaurants', 'get_restaurant_menu', 'search_menu', 'update_food_cart', 'get_food_cart']) {
     assert.ok(catalogue.tools.some(tool => tool.name === name));
   }
   assert.ok(catalogue.tools.every(tool =>
-    ['search_restaurants', 'get_restaurant_menu', 'search_menu'].includes(tool.name)
+    ['search_restaurants', 'get_restaurant_menu', 'search_menu', 'update_food_cart', 'get_food_cart'].includes(tool.name)
   ));
   assert.ok(catalogue.tools.find(tool => tool.name === 'search_restaurants').inputSchema.required.includes('query'));
   assert.ok(catalogue.tools.find(tool => tool.name === 'get_restaurant_menu').inputSchema.required.includes('restaurantId'));
   assert.ok(catalogue.tools.find(tool => tool.name === 'search_menu').inputSchema.required.includes('query'));
+  assert.ok(catalogue.tools.find(tool => tool.name === 'update_food_cart').inputSchema.required.includes('cartItems'));
+  assert.ok(catalogue.tools.find(tool => tool.name === 'get_food_cart').inputSchema.required.includes('addressId'));
   await client.disconnect();
 });
 

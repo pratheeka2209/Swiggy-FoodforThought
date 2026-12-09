@@ -16,6 +16,7 @@ import {
   createSwiggyRouter
 } from './swiggy/swiggyRoutes.js';
 import { SwiggyOAuthService } from './swiggy/oauthService.js';
+import { createSwiggyBatchbiteRouter } from './swiggy/batchbiteGroups.js';
 
 const app = express();
 const port = Number(process.env.PORT) || 4000;
@@ -146,6 +147,11 @@ app.post('/api/auth/logout', auth, async (req, res, next) => {
 app.get('/api/auth/me', auth, async (req, res, next) => {
   try { const student = await inspectDb(db => db.students.find(s => s.id === req.user.id)); res.json({ student: publicStudent(student) }); } catch (error) { next(error); }
 });
+app.use('/api/batchbite/swiggy', auth, createSwiggyBatchbiteRouter({
+  config: swiggyConfig,
+  foodDiscovery,
+  logger: swiggyLogger
+}));
 app.use('/api/batchbite', auth, batchbiteRouter);
 app.use('/api/smart-meals', auth, createSmartMealRouter({ getAvailableMeals: offerAvailability }));
 app.use('/api/swiggy/oauth/callback', createSwiggyOAuthCallbackRouter({

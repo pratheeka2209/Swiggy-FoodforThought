@@ -1,9 +1,12 @@
+import crypto from 'node:crypto';
 import { mockFoodTools, runMockFoodTool } from './mockFoodData.js';
 
 export class MockMcpTransport {
   constructor({ tools } = {}) {
     this.tools = tools || mockFoodTools;
     this.sessionId = 'mock-swiggy-session';
+    this.cartId = `mock-cart-${crypto.randomUUID()}`;
+    this.foodCart = null;
   }
 
   async start() {}
@@ -42,7 +45,7 @@ export class MockMcpTransport {
           error: { code: -32601, message: 'Mock tool not found.' }
         };
       } else {
-        const output = runMockFoodTool(name, message.params?.arguments || {});
+        const output = runMockFoodTool(name, message.params?.arguments || {}, this);
         const result = output
           ? {
               content: [{ type: 'text', text: output.message || 'Mock Swiggy Food tool result.' }],

@@ -57,7 +57,7 @@ const menus = {
       totalItems: 2,
       hasMoreItems: false,
       items: [
-        { id: 'mock-item-chicken-biryani', name: 'Chicken Dum Biryani', description: 'Mock menu item with fragrant rice and spices.', price: 249, inStock: 12, isVeg: false, isBestseller: true, rating: '4.4', imageUrl: 'https://images.unsplash.com/photo-1563379091339-03246963d96c?w=500&q=80', hasVariants: false, hasAddons: false },
+        { id: 'mock-item-chicken-biryani', name: 'Chicken Dum Biryani', description: 'Mock menu item with fragrant rice and spices.', price: 249, inStock: 12, isVeg: false, isBestseller: true, rating: '4.4', imageUrl: 'https://images.unsplash.com/photo-1563379091339-03246963d96c?w=500&q=80', hasVariants: true, hasAddons: true, priceModel: 'combination', variations: [{ name: 'Half', price: 179, isVeg: false, id: 'mock-variation-chicken-half', groupId: 'mock-group-biryani-size', default: 1, inStock: 12 }, { name: 'Full', price: 289, isVeg: false, id: 'mock-variation-chicken-full', groupId: 'mock-group-biryani-size', default: 0, inStock: 0 }], addons: [{ groupId: 'mock-group-biryani-sides', groupName: 'Add-ons', minAddons: 0, maxAddons: 2, choices: [{ id: 'mock-addon-raita', name: 'Extra Raita', price: 25 }, { id: 'mock-addon-salan', name: 'Salan', price: 20 }] }] },
         { id: 'mock-item-paneer-rice', name: 'Paneer Pulao Bowl', description: 'Mock vegetarian rice bowl.', price: 189, inStock: 8, isVeg: true, isBestseller: false, rating: '4.2', imageUrl: 'https://images.unsplash.com/photo-1512058564366-18510be2db19?w=500&q=80', hasVariants: false, hasAddons: false }
       ]
     },
@@ -169,6 +169,72 @@ export const mockFoodTools = [
       },
       additionalProperties: false
     }
+  },
+  {
+    name: 'update_food_cart',
+    description: 'Update the mock Food cart for this MCP session. Mock data is illustrative and not live Swiggy cart data.',
+    inputSchema: {
+      type: 'object',
+      required: ['restaurantId', 'cartItems'],
+      properties: {
+        restaurantId: { type: 'string' },
+        restaurantName: { type: 'string' },
+        addressId: { type: 'string' },
+        latitude: { type: 'number' },
+        longitude: { type: 'number' },
+        cutleryOptIn: { type: 'boolean' },
+        cartItems: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['menu_item_id', 'quantity'],
+            properties: {
+              menu_item_id: { type: 'string' },
+              quantity: { type: 'number', minimum: 1 },
+              variants: { type: 'array', items: { $ref: '#/$defs/selection' } },
+              variantsV2: { type: 'array', items: { $ref: '#/$defs/selection' } },
+              addons: { type: 'array', items: { $ref: '#/$defs/addon' } }
+            },
+            additionalProperties: false
+          }
+        }
+      },
+      $defs: {
+        selection: {
+          type: 'object',
+          properties: {
+            group_id: { type: 'string' },
+            variation_id: { type: 'string' }
+          },
+          required: ['group_id', 'variation_id'],
+          additionalProperties: false
+        },
+        addon: {
+          type: 'object',
+          properties: {
+            group_id: { type: 'string' },
+            id: { type: 'string' },
+            quantity: { type: 'number', minimum: 1 }
+          },
+          required: ['group_id', 'id'],
+          additionalProperties: false
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'get_food_cart',
+    description: 'Read the mock Food cart for this MCP session. Mock data is illustrative and not live Swiggy cart data.',
+    inputSchema: {
+      type: 'object',
+      required: ['addressId'],
+      properties: {
+        addressId: { type: 'string' },
+        restaurantName: { type: 'string' }
+      },
+      additionalProperties: false
+    }
   }
 ];
 
@@ -234,7 +300,12 @@ function runRestaurantMenu(args) {
   const pageSize = Math.min(8, Math.max(1, Number(args.pageSize) || 5));
   const page = Math.max(1, Number(args.page) || 1);
   const start = (page - 1) * pageSize;
-  const categories = allCategories.slice(start, start + pageSize);
+  const categories = allCategories.slice(start, start + pageSize).map(category => ({
+    ...category,
+    items: category.items.map(({ id, name, description, price, inStock, isVeg, isBestseller, rating, imageUrl, hasVariants, hasAddons }) => ({
+      id, name, description, price, inStock, isVeg, isBestseller, rating, imageUrl, hasVariants, hasAddons
+    }))
+  }));
   return {
     success: true,
     data: {
@@ -278,7 +349,11 @@ function allDishes() {
         imageUrl: item.imageUrl,
         rating: item.rating,
         hasVariants: item.hasVariants,
-        hasAddons: item.hasAddons
+        hasAddons: item.hasAddons,
+        ...(item.priceModel ? { priceModel: item.priceModel } : {}),
+        ...(item.variations ? { variations: item.variations } : {}),
+        ...(item.variantsV2 ? { variantsV2: item.variantsV2 } : {}),
+        ...(item.addons ? { addons: item.addons } : {})
       }))
     )
   );
@@ -311,9 +386,160 @@ function runDishSearch(args) {
   };
 }
 
-export function runMockFoodTool(name, args = {}) {
+function selectedVariants(item, args) {
+  const isV2 = Array.isArray(item.variantsV2);
+  const property = isV2 ? 'variantsV2' : 'variants';
+  const otherProperty = isV2 ? 'variants' : 'variantsV2';
+  const selections = args[otherProperty] || [];
+  if (selections.length) return null;
+  const selected = args[property] || [];
+  const available = isV2
+    ? item.variantsV2.flatMap(group => group.variations.map(option => ({ ...option, groupId: group.groupId })))
+    : item.variations || [];
+  if (item.hasVariants && selected.length === 0) return null;
+  const resolved = [];
+  for (const selection of selected) {
+    const option = available.find(candidate =>
+      candidate.groupId === selection.group_id && candidate.id === selection.variation_id
+    );
+    if (!option) return null;
+    resolved.push(option);
+  }
+  return resolved;
+}
+
+function runUpdateFoodCart(args, transport) {
+  if (typeof args.restaurantId !== 'string' || !Array.isArray(args.cartItems)) {
+    return failure('restaurantId and cartItems are required.');
+  }
+  const restaurant = restaurants.find(item => item.id === args.restaurantId);
+  if (!restaurant || restaurant.availabilityStatus !== 'OPEN') return failure('Restaurant is not available.');
+  if (args.addressId === undefined && (args.latitude === undefined || args.longitude === undefined) &&
+      (args.latitude !== undefined || args.longitude !== undefined)) {
+    return failure('Provide both latitude and longitude.');
+  }
+
+  const dishes = allDishes();
+  const itemQuantities = new Map();
+  const cartItems = [];
+  for (const requested of args.cartItems) {
+    const item = dishes.find(dish =>
+      dish.menu_item_id === requested.menu_item_id && dish.restaurant_id === args.restaurantId
+    );
+    const quantity = Number(requested.quantity);
+    if (!item || !Number.isSafeInteger(quantity) || quantity <= 0 ||
+        !Number.isSafeInteger(item.inStock) || item.inStock <= 0) {
+      return failure('A cart item is unavailable or has invalid quantity.');
+    }
+    const variants = selectedVariants(item, requested);
+    if (variants === null) return failure('A cart item has invalid or incomplete variant selections.');
+    const addons = requested.addons || [];
+    const resolvedAddons = [];
+    for (const addon of addons) {
+      const group = (item.addons || []).find(candidate => candidate.groupId === addon.group_id);
+      const choice = group?.choices.find(candidate => candidate.id === addon.id);
+      const addonQuantity = Number(addon.quantity ?? 1);
+      if (!choice || !Number.isSafeInteger(addonQuantity) || addonQuantity <= 0) {
+        return failure('A cart item has an invalid add-on selection.');
+      }
+      resolvedAddons.push({ ...choice, groupId: group.groupId, quantity: addonQuantity });
+    }
+    for (const group of item.addons || []) {
+      const selectedCount = resolvedAddons.filter(addon => addon.groupId === group.groupId).length;
+      if (selectedCount < (group.minAddons || 0) ||
+          (group.maxAddons > 0 && selectedCount > group.maxAddons)) {
+        return failure('A cart item does not meet its add-on selection limits.');
+      }
+    }
+
+    const aggregateQuantity = (itemQuantities.get(item.menu_item_id) || 0) + quantity;
+    if (aggregateQuantity > item.inStock) return failure('Cart quantity exceeds current stock.');
+    itemQuantities.set(item.menu_item_id, aggregateQuantity);
+
+    let unitPrice = Number(item.price);
+    const selectedVariantPrice = variants.reduce((sum, option) => sum + Number(option.price || 0), 0);
+    if (item.priceModel === 'combination' && variants.length) unitPrice = Number(variants[0].price);
+    else unitPrice += selectedVariantPrice;
+    unitPrice += resolvedAddons.reduce((sum, addon) => sum + Number(addon.price || 0) * addon.quantity, 0);
+    if (!Number.isFinite(unitPrice) || unitPrice < 0) return failure('A cart item has invalid pricing.');
+    const lineTotal = unitPrice * quantity;
+    cartItems.push({
+      menu_item_id: item.menu_item_id,
+      name: item.name,
+      imageUrl: item.imageUrl,
+      quantity,
+      is_veg: item.isVeg,
+      subtotal: lineTotal,
+      total: lineTotal,
+      final_price: unitPrice,
+      in_stock: true,
+      ...(variants.length ? {
+        variants: variants.map(option => ({
+          id: option.id,
+          name: option.name,
+          group_id: option.groupId,
+          variation_id: option.id,
+          price: option.price
+        }))
+      } : {}),
+      ...(resolvedAddons.length ? {
+        addons: resolvedAddons.map(addon => ({
+          id: addon.id,
+          name: addon.name,
+          group_id: addon.groupId,
+          price: addon.price,
+          quantity: addon.quantity
+        }))
+      } : {}),
+      ...(item.addons ? {
+        valid_addons: item.addons.map(group => ({
+          group_id: group.groupId,
+          name: group.groupName,
+          minAddons: group.minAddons,
+          maxAddons: group.maxAddons,
+          choices: group.choices
+        }))
+      } : {})
+    });
+  }
+
+  const itemTotal = cartItems.reduce((sum, item) => sum + item.total, 0);
+  const cart = {
+    cart_id: transport.cartId,
+    result: 'Cart updated',
+    restaurant: { id: restaurant.id, name: args.restaurantName || restaurant.name, area: restaurant.areaName },
+    items: cartItems,
+    item_count: cartItems.reduce((sum, item) => sum + item.quantity, 0),
+    pricing: { item_total: itemTotal, delivery_charge: 25, taxes_and_charges: 5, to_pay: itemTotal + 30 },
+    offers: { coupon_discount: 0, free_delivery_applied: false }
+  };
+  transport.foodCart = cart;
+  return {
+    success: true,
+    data: { data: cart, statusCode: 200, statusMessage: 'OK' },
+    message: 'Illustrative mock cart only; not a live Swiggy cart.'
+  };
+}
+
+function runGetFoodCart(args, transport) {
+  if (typeof args.addressId !== 'string' || !args.addressId) return failure('addressId is required.');
+  const cart = transport.foodCart || {
+    items: [],
+    item_count: 0,
+    pricing: { item_total: 0, delivery_charge: 0, taxes_and_charges: 0, to_pay: 0 }
+  };
+  return {
+    success: true,
+    data: { data: cart, addressId: args.addressId },
+    message: 'Illustrative mock cart only; not a live Swiggy cart.'
+  };
+}
+
+export function runMockFoodTool(name, args = {}, transport = {}) {
   if (name === 'search_restaurants') return runRestaurantSearch(args);
   if (name === 'get_restaurant_menu') return runRestaurantMenu(args);
   if (name === 'search_menu') return runDishSearch(args);
+  if (name === 'update_food_cart') return runUpdateFoodCart(args, transport);
+  if (name === 'get_food_cart') return runGetFoodCart(args, transport);
   return null;
 }

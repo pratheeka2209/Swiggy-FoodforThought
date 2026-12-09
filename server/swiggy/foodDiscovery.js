@@ -33,9 +33,10 @@ function locationArguments(location = {}, { required = false, mockDefault = fals
 }
 
 export class SwiggyFoodDiscovery {
-  constructor({ config, logger }) {
+  constructor({ config, logger, transportFactory }) {
     this.config = config;
     this.logger = logger;
+    this.transportFactory = transportFactory || (() => new MockMcpTransport());
     this.clients = new Map();
   }
 
@@ -46,7 +47,7 @@ export class SwiggyFoodDiscovery {
       client = new SwiggyMcpClient({
         mode: this.config.mode,
         liveUrl: this.config.liveUrl,
-        transportFactory: () => new MockMcpTransport(),
+        transportFactory: () => this.transportFactory(studentId),
         logger: this.logger,
         maxArgumentsBytes: this.config.maxArgumentsBytes
       });
@@ -118,5 +119,25 @@ export class SwiggyFoodDiscovery {
     });
     if (!data || !Array.isArray(data.items)) throw invalidToolResponse();
     return data;
+  }
+
+  async updateFoodCart(studentId, options = {}) {
+    const data = await this.call(studentId, 'update_food_cart', {
+      restaurantId: options.restaurantId,
+      restaurantName: options.restaurantName,
+      cartItems: options.cartItems,
+      ...locationArguments(options)
+    });
+    if (!data || !data.data || typeof data.data !== 'object') throw invalidToolResponse();
+    return data.data;
+  }
+
+  async getFoodCart(studentId, options = {}) {
+    const data = await this.call(studentId, 'get_food_cart', {
+      restaurantName: options.restaurantName,
+      ...locationArguments(options, { required: true, mockDefault: this.config.mode === 'mock' })
+    });
+    if (!data || !data.data || typeof data.data !== 'object') throw invalidToolResponse();
+    return data.data;
   }
 }

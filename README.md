@@ -30,7 +30,7 @@ Create an account in the app using an email and a password of at least 10 charac
 
 ### BatchBite
 
-BatchBite supports two independent paths: **Order Individually** creates a single-student order at the listed surplus price, while **Start a Group** creates an invite-code group for the same meal. Individual orders do not require group membership.
+BatchBite keeps its existing local-surplus ordering and simulated group-payment paths unchanged. It also offers a separate group flow that uses Swiggy restaurant/menu results to collect member selections and prepare one organizer-scoped Swiggy cart. The Swiggy flow is mock-only: it does not place an order or collect or split payments.
 
 To demonstrate an individual order, select a meal, choose a quantity, review the calculated total and confirm. The order gets an ID and is saved under My Orders.
 
@@ -42,7 +42,13 @@ To demonstrate a shared group order:
 4. The organiser finalises the group. That closes membership and locks each member’s personal amount.
 5. Each student pays their own share from their account using **Pay My Share**. The payment dashboard shows paid and pending amounts. The group becomes Confirmed only after every member pays.
 
-To check API validation and all four biryani tiers, run `npm --prefix server test`.
+To demonstrate the Swiggy group-cart preparation:
+
+1. In BatchBite, choose **Start a restaurant group**, search for an open restaurant and create the group.
+2. Share its `SG-` invite code. Other signed-in students can join and select dishes, variants and add-ons from that restaurant's menu.
+3. The organizer can prepare and refresh the consolidated cart. Review the mock cart total; no Swiggy order or payment is placed.
+
+The UI clearly labels mock restaurant, menu, availability, pricing and cart data as illustrative, not live Swiggy data. Swiggy groups are stored separately from local-surplus groups. To check API validation, group permissions, cart aggregation and the existing surplus flows, run `npm --prefix server test`.
 
 ### Food Buddy
 
@@ -119,6 +125,13 @@ BatchBite uses its own routes under `/api/batchbite` so the existing prototype A
 | POST | `/api/batchbite/groups/:id/finalise` | Organiser closes group and locks member amounts (`student`) |
 | POST | `/api/batchbite/groups/:id/pay` | Pay only the named member’s own share (`student`) |
 | POST | `/api/batchbite/groups/:id/cancel` | Organiser cancels an open group (`student`) |
+| GET | `/api/batchbite/swiggy/groups` | List Swiggy restaurant groups for the signed-in member |
+| POST | `/api/batchbite/swiggy/groups` | Create a group for a discovered open restaurant |
+| GET | `/api/batchbite/swiggy/groups/invite/:code` | Preview a Swiggy group invite |
+| POST | `/api/batchbite/swiggy/groups/:id/join` | Join an open Swiggy group |
+| GET | `/api/batchbite/swiggy/groups/:id/menu?q=...` | Search dishes for the group's restaurant |
+| PUT | `/api/batchbite/swiggy/groups/:id/selections` | Save the authenticated member's dish selections |
+| POST | `/api/batchbite/swiggy/groups/:id/prepare-checkout` | Organizer builds a consolidated cart and reads its authoritative total |
 
 ## BatchBite tests
 
@@ -128,13 +141,13 @@ From the project root, run:
 npm --prefix server test
 ```
 
-The integration tests start an isolated API process with a temporary JSON store and cover account/profile access, favorites, recommendations, stock races, individual ordering, group tiers/finalization/payments/cancellation, Food Buddy membership and waitlist promotion, reservations, and authorization.
+The integration tests start isolated API processes with temporary JSON stores and cover account/profile access, favorites, recommendations, stock races, individual ordering, group tiers/finalization/payments/cancellation, Swiggy group membership and organizer-only cart preparation, Food Buddy membership and waitlist promotion, reservations, and authorization.
 
 ## Architecture and Swiggy discovery
 
-The React app calls the Node REST API; it does not call MCP directly. JSON updates are serialized and written through a temporary file followed by an atomic rename. Restaurant discovery and menus pass through the existing restaurant/menu service interfaces and the `server/swiggy/` adapter. Mock mode advertises the documented read-only Food tools `search_restaurants`, `get_restaurant_menu`, and `search_menu`; mock IDs, prices, restaurants, and availability are illustrative fixtures, never live Swiggy data. Restaurant APIs expose `x-campusbite-food-mode` so clients can label the source. CampusBite surplus listings remain separate.
+The React app calls the Node REST API; it does not call MCP directly. JSON updates are serialized and written through a temporary file followed by an atomic rename. Restaurant discovery, menu search and cart preparation pass through the existing service interfaces and the `server/swiggy/` adapter. Mock mode advertises the documented Food tools `search_restaurants`, `get_restaurant_menu`, `search_menu`, `update_food_cart`, and `get_food_cart`; mock IDs, prices, restaurants, availability and cart totals are illustrative fixtures, never live Swiggy data. Swiggy BatchBite groups are persisted separately from local-surplus groups in `swiggyGroups`. Cart preparation reads the current cart first and refuses to replace unrelated existing cart contents. CampusBite surplus listings remain separate.
 
-The current live transport limitation is intentional: the restaurant adapter fails closed outside mock mode because the MCP client is not yet wired to each student's encrypted OAuth token. No live tool calls or ordering are enabled. Swiggy linking itself requires explicit configuration, partner approval, and exact redirect URI allowlisting. OAuth state is one-use and short-lived; access and rotating refresh tokens are encrypted with AES-256-GCM and associated with one CampusBite student. Tokens are never returned to the browser.
+The current live transport limitation is intentional: the discovery/cart adapter fails closed outside mock mode because the MCP client is not yet wired to each student's encrypted OAuth token, and the per-user Swiggy address flow is not connected. No live cart calls, order placement or Swiggy payments are enabled. Swiggy linking itself requires explicit configuration, partner approval, and exact redirect URI allowlisting. OAuth state is one-use and short-lived; access and rotating refresh tokens are encrypted with AES-256-GCM and associated with one CampusBite student. Tokens are never returned to the browser.
 
 ## Environment
 

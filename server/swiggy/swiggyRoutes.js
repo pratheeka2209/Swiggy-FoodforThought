@@ -3,7 +3,7 @@ import express from 'express';
 import { MockMcpTransport } from './MockMcpTransport.js';
 import { SwiggyMcpClient } from './mcpClient.js';
 
-export function createSwiggyRouter({ config, logger }) {
+export function createSwiggyRouter({ config, logger, oauthService }) {
   const router = express.Router();
   const clients = new Map();
 
@@ -14,6 +14,7 @@ export function createSwiggyRouter({ config, logger }) {
         mode: config.mode,
         liveUrl: config.liveUrl,
         transportFactory: () => new MockMcpTransport(),
+        accessTokenProvider: options => oauthService.getAccessToken(studentId, options),
         logger,
         maxArgumentsBytes: config.maxArgumentsBytes
       });
@@ -30,7 +31,7 @@ export function createSwiggyRouter({ config, logger }) {
       status: config.mode === 'mock'
         ? 'Mock MCP transport active'
         : config.oauth.enabled
-          ? 'Delegated OAuth configured; live MCP commerce remains disabled'
+          ? 'Delegated OAuth configured; live MCP access is limited to enabled operations'
           : 'Live MCP transport blocked until delegated OAuth is configured'
     });
   });
@@ -65,6 +66,11 @@ export function createSwiggyRouter({ config, logger }) {
   router.post('/tools/call', async (req, res, next) => {
     const correlationId = crypto.randomUUID();
     try {
+      if (config.mode === 'live') {
+        return res.status(503).json({
+          error: 'Direct live MCP tool invocation is disabled; use supported CampusBite operations.'
+        });
+      }
       const name = typeof req.body?.name === 'string' ? req.body.name : '';
       const argumentsObject = req.body?.arguments;
       const data = await getClient(req.user.id).callTool({

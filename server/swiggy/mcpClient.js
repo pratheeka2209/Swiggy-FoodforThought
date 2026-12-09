@@ -1,5 +1,73 @@
+import crypto from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+
+const MCP_NAME = 'campusbite';
+const MCP_VERSION = '1.0.0';
+const SAFE_CLIENT_ERROR_CODES = new Set([
+  'MCP_TOOL_ERROR',
+  'SWIGGY_MCP_AUTHENTICATION_FAILED',
+  'SWIGGY_MCP_ENDPOINT_INVALID',
+  'SWIGGY_MCP_REQUEST_FAILED',
+  'SWIGGY_NOT_CONNECTED',
+  'SWIGGY_OAUTH_FAILED',
+  'SWIGGY_OAUTH_INVALID_GRANT',
+  'SWIGGY_OAUTH_INVALID_STATE',
+  'SWIGGY_OAUTH_NETWORK_ERROR',
+  'SWIGGY_OAUTH_REAUTH_REQUIRED',
+  'SWIGGY_OAUTH_UNAVAILABLE',
+  'SWIGGY_OAUTH_UNAUTHORIZED',
+  'SWIGGY_OAUTH_UPSTREAM_ERROR',
+  'SWIGGY_OAUTH_TOKEN_PROVIDER_MISSING',
+  'SWIGGY_OAUTH_TOKEN_UNAVAILABLE',
+  'SWIGGY_TOKEN_STORAGE_INVALID'
+]);
+
+function isAuthenticationError(error) {
+  const codes = [
+    error?.status,
+    error?.code,
+    error?.cause?.status,
+    error?.cause?.code,
+    error?.error?.code,
+    error?.data?.code,
+    error?.data?.error?.code,
+    error?.structuredContent?.error?.code
+  ];
+  if (codes.some(code => typeof code === 'string' &&
+      (code.startsWith('SWIGGY_OAUTH_') || code === 'SWIGGY_NOT_CONNECTED'))) {
+    return false;
+  }
+  return codes.some(code =>
+    Number(code) === 401 ||
+    Number(code) === 419 ||
+    Number(code) === -32001 ||
+    code === 'SWIGGY_MCP_AUTHENTICATION_FAILED'
+  );
+}
+
+function safeMcpAuthenticationError() {
+  return Object.assign(new Error('Swiggy MCP authentication failed.'), {
+    status: 401,
+    code: 'SWIGGY_MCP_AUTHENTICATION_FAILED'
+  });
+}
+
+function safeMcpRequestError() {
+  return Object.assign(new Error('Swiggy MCP request failed.'), {
+    status: 502,
+    code: 'SWIGGY_MCP_REQUEST_FAILED'
+  });
+}
+
+function isSafeClientError(error) {
+  return SAFE_CLIENT_ERROR_CODES.has(error?.code);
+}
+
+function sanitizeMcpError(error) {
+  if (error instanceof McpToolUnavailableError || isSafeClientError(error)) return error;
+  return safeMcpRequestError();
+}
 
 export class McpToolUnavailableError extends Error {
   constructor(toolName) {
@@ -11,56 +79,145 @@ export class McpToolUnavailableError extends Error {
 }
 
 export class SwiggyMcpClient {
-  constructor({ mode, liveUrl, accessToken, transportFactory, logger, maxArgumentsBytes = 32 * 1024 } = {}) {
+  constructor({
+    mode,
+    liveUrl,
+    accessTokenProvider,
+    transportFactory,
+    liveTransportFactory,
+    logger,
+    maxArgumentsBytes = 32 * 1024
+  } = {}) {
     if (!['mock', 'live'].includes(mode)) throw new Error('Unsupported Swiggy MCP mode.');
     this.mode = mode;
     this.liveUrl = liveUrl;
-    this.accessToken = accessToken;
+    this.accessTokenProvider = accessTokenProvider;
     this.transportFactory = transportFactory;
+    this.liveTransportFactory = liveTransportFactory;
     this.logger = logger;
     this.maxArgumentsBytes = maxArgumentsBytes;
-    this.client = new Client({ name: 'campusbite', version: '1.0.0' }, { capabilities: {} });
+    this.client = this.createClient();
     this.toolCache = null;
     this.connected = false;
+    this.accessTokenFingerprint = null;
   }
 
-  createTransport() {
+  createClient() {
+    return new Client({ name: MCP_NAME, version: MCP_VERSION }, { capabilities: {} });
+  }
+
+  async getAccessToken(forceRefresh = false) {
+    if (typeof this.accessTokenProvider !== 'function') {
+      throw Object.assign(
+        new Error('A per-student Swiggy OAuth connection is required.'),
+        { status: 503, code: 'SWIGGY_OAUTH_TOKEN_PROVIDER_MISSING' }
+      );
+    }
+    let token;
+    try {
+      token = await this.accessTokenProvider({ forceRefresh });
+    } catch (error) {
+      throw sanitizeMcpError(error);
+    }
+    if (typeof token !== 'string' || !token) {
+      throw Object.assign(
+        new Error('The Swiggy OAuth service did not provide an access token.'),
+        { status: 401, code: 'SWIGGY_OAUTH_TOKEN_UNAVAILABLE' }
+      );
+    }
+    return token;
+  }
+
+  async createTransport(accessToken) {
     if (this.mode === 'mock') {
       if (!this.transportFactory) throw new Error('Mock MCP transport factory is required.');
       return this.transportFactory();
     }
 
-    if (!this.accessToken) throw new Error('Live Swiggy MCP credentials are not configured.');
-    return new StreamableHTTPClientTransport(new URL(this.liveUrl), {
+    let url;
+    try {
+      url = new URL(this.liveUrl);
+    } catch {
+      throw Object.assign(new Error('The Swiggy MCP endpoint is not configured.'), {
+        status: 503,
+        code: 'SWIGGY_MCP_ENDPOINT_INVALID'
+      });
+    }
+    if (url.protocol !== 'https:' ||
+        url.origin !== 'https://mcp.swiggy.com' ||
+        url.pathname !== '/food' ||
+        url.search ||
+        url.hash ||
+        url.username ||
+        url.password) {
+      throw Object.assign(new Error('The Swiggy MCP endpoint is not trusted.'), {
+        status: 503,
+        code: 'SWIGGY_MCP_ENDPOINT_INVALID'
+      });
+    }
+
+    const token = accessToken || await this.getAccessToken();
+    this.accessTokenFingerprint = crypto.createHash('sha256').update(token).digest('hex');
+    const options = {
       requestInit: {
         headers: {
-          Authorization: `Bearer ${this.accessToken}`,
+          Authorization: `Bearer ${token}`,
           Accept: 'application/json, text/event-stream'
         }
       },
       redirectPolicy: 'same-origin'
-    });
+    };
+    if (this.liveTransportFactory) return this.liveTransportFactory(url, options);
+    return new StreamableHTTPClientTransport(url, options);
   }
 
   async connect() {
     if (this.connected) return;
-    const transport = this.createTransport();
+    const transport = await this.createTransport();
     await this.client.connect(transport);
     this.connected = true;
+  }
+
+  async reconnectWithToken(token) {
+    if (this.connected) await this.client.close();
+    this.connected = false;
+    this.client = this.createClient();
+    this.toolCache = null;
+    const transport = await this.createTransport(token);
+    await this.client.connect(transport);
+    this.connected = true;
+  }
+
+  async ensureFreshConnection() {
+    if (this.mode !== 'live' || !this.connected) return;
+    const token = await this.getAccessToken();
+    const fingerprint = crypto.createHash('sha256').update(token).digest('hex');
+    if (fingerprint !== this.accessTokenFingerprint) {
+      await this.reconnectWithToken(token);
+    }
+  }
+
+  async refreshConnection() {
+    const token = await this.getAccessToken(true);
+    await this.reconnectWithToken(token);
   }
 
   async disconnect() {
     if (!this.connected) return;
     await this.client.close();
     this.connected = false;
+    this.accessTokenFingerprint = null;
+    this.toolCache = null;
   }
 
-  async listTools({ forceRefresh = false, correlationId } = {}) {
-    await this.connect();
-    if (!forceRefresh && this.toolCache) return this.toolCache;
-
+  async listTools({ forceRefresh = false, correlationId, retryAuth = true } = {}) {
     const started = Date.now();
     try {
+      const wasConnected = this.connected;
+      await this.connect();
+      if (wasConnected) await this.ensureFreshConnection();
+      if (!forceRefresh && this.toolCache) return this.toolCache;
+
       const result = await this.client.listTools();
       const tools = Array.isArray(result.tools) ? result.tools : [];
       this.toolCache = {
@@ -75,13 +232,21 @@ export class SwiggyMcpClient {
       });
       return this.toolCache;
     } catch (error) {
+      let failure = sanitizeMcpError(error);
+      if (this.mode === 'live' && isAuthenticationError(error)) {
+        if (retryAuth) {
+          await this.refreshConnection();
+          return this.listTools({ forceRefresh: true, correlationId, retryAuth: false });
+        }
+        failure = safeMcpAuthenticationError();
+      }
       this.logger?.warn('mcp_tools_list_failed', {
         correlationId,
         mode: this.mode,
         durationMs: Date.now() - started,
-        error: error?.name || 'McpError'
+        error: failure?.name || 'McpError'
       });
-      throw error;
+      throw failure;
     }
   }
 
@@ -97,7 +262,13 @@ export class SwiggyMcpClient {
     return argumentsObject;
   }
 
-  async callTool({ name, arguments: argumentsObject = {}, forceRefresh = false, correlationId }) {
+  async callTool({
+    name,
+    arguments: argumentsObject = {},
+    forceRefresh = false,
+    correlationId,
+    authRetried = false
+  }) {
     if (typeof name !== 'string' || !name.trim()) {
       throw Object.assign(new Error('A tool name is required.'), { status: 400 });
     }
@@ -105,22 +276,25 @@ export class SwiggyMcpClient {
     if (toolName.length > 100) {
       throw Object.assign(new Error('Tool name is too long.'), { status: 400 });
     }
-    if (this.mode === 'live') {
-      throw Object.assign(
-        new Error('Live Swiggy tool calls are disabled until delegated OAuth and production approval are configured.'),
-        { status: 503, code: 'LIVE_MCP_NOT_ENABLED' }
-      );
-    }
-
     const safeArguments = this.validateArguments(argumentsObject);
-    const catalogue = await this.listTools({ forceRefresh, correlationId });
-    const advertised = catalogue.tools.some(tool => tool.name === toolName);
-    if (!advertised) throw new McpToolUnavailableError(toolName);
-
     const started = Date.now();
     try {
+      const catalogue = await this.listTools({
+        forceRefresh,
+        correlationId,
+        retryAuth: false
+      });
+      const advertised = catalogue.tools.some(tool => tool.name === toolName);
+      if (!advertised) throw new McpToolUnavailableError(toolName);
+
       const result = await this.client.callTool({ name: toolName, arguments: safeArguments });
       if (result?.isError) {
+        if (isAuthenticationError(result)) {
+          throw Object.assign(new Error('Swiggy MCP authentication failed.'), {
+            status: 401,
+            code: 'SWIGGY_MCP_AUTHENTICATION_FAILED'
+          });
+        }
         throw Object.assign(new Error('The Swiggy MCP tool returned an error.'), {
           status: 502,
           code: 'MCP_TOOL_ERROR'
@@ -151,6 +325,20 @@ export class SwiggyMcpClient {
         content: Array.isArray(result?.content) ? result.content : []
       };
     } catch (error) {
+      if (this.mode === 'live' && isAuthenticationError(error)) {
+        if (!authRetried) {
+          await this.refreshConnection();
+          return this.callTool({
+            name: toolName,
+            arguments: safeArguments,
+            forceRefresh: true,
+            correlationId,
+            authRetried: true
+          });
+        }
+        error = safeMcpAuthenticationError();
+      }
+      error = sanitizeMcpError(error);
       if (!['MCP_TOOL_ERROR', 'McpToolUnavailableError'].includes(error?.code || error?.name)) {
         this.logger?.warn('mcp_tool_call_failed', {
           correlationId,

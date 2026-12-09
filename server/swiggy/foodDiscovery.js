@@ -33,10 +33,12 @@ function locationArguments(location = {}, { required = false, mockDefault = fals
 }
 
 export class SwiggyFoodDiscovery {
-  constructor({ config, logger, transportFactory }) {
+  constructor({ config, logger, transportFactory, liveTransportFactory, oauthService }) {
     this.config = config;
     this.logger = logger;
     this.transportFactory = transportFactory || (() => new MockMcpTransport());
+    this.liveTransportFactory = liveTransportFactory;
+    this.oauthService = oauthService;
     this.clients = new Map();
   }
 
@@ -48,6 +50,10 @@ export class SwiggyFoodDiscovery {
         mode: this.config.mode,
         liveUrl: this.config.liveUrl,
         transportFactory: () => this.transportFactory(studentId),
+        liveTransportFactory: this.liveTransportFactory,
+        accessTokenProvider: this.oauthService
+          ? options => this.oauthService.getAccessToken(studentId, options)
+          : undefined,
         logger: this.logger,
         maxArgumentsBytes: this.config.maxArgumentsBytes
       });
@@ -56,22 +62,29 @@ export class SwiggyFoodDiscovery {
     return client;
   }
 
-  assertMockMode() {
-    if (this.config.mode !== 'mock') {
+  assertLiveToolAllowed(name) {
+    if (this.config.mode === 'live' && !this.config.oauth.enabled) {
       throw Object.assign(
-        new Error('Restaurant discovery is mock-only until the approved live transport is connected to per-student OAuth.'),
-        { status: 503, code: 'SWIGGY_LIVE_TRANSPORT_NOT_CONNECTED' }
+        new Error('Swiggy MCP access is unavailable until delegated OAuth is approved and configured.'),
+        { status: 503, code: 'SWIGGY_OAUTH_UNAVAILABLE' }
+      );
+    }
+    if (this.config.mode === 'live' &&
+        !['search_restaurants', 'get_restaurant_menu', 'search_menu'].includes(name)) {
+      throw Object.assign(
+        new Error('This Swiggy operation is not enabled for live access in this phase.'),
+        { status: 503, code: 'SWIGGY_LIVE_OPERATION_NOT_ENABLED' }
       );
     }
   }
 
   async call(studentId, name, args) {
-    this.assertMockMode();
+    this.assertLiveToolAllowed(name);
     return this.getClient(studentId).callTool({ name, arguments: args });
   }
 
   async callAdvertisedTool(studentId, name, args) {
-    this.assertMockMode();
+    this.assertLiveToolAllowed(name);
     const client = this.getClient(studentId);
     const catalogue = await client.listTools({ forceRefresh: true });
     if (!catalogue.tools.some(tool => tool.name === name)) {
@@ -84,6 +97,12 @@ export class SwiggyFoodDiscovery {
   }
 
   async getFoodOrders(studentId, { activeOnly, orderCount } = {}) {
+    if (this.config.mode === 'live') {
+      throw Object.assign(
+        new Error('Live order history remains disabled until address handling is implemented.'),
+        { status: 503, code: 'SWIGGY_LIVE_ADDRESS_NOT_READY' }
+      );
+    }
     const result = await this.callAdvertisedTool(studentId, 'get_food_orders', {
       addressId: MOCK_ADDRESS_ID,
       ...(activeOnly === undefined ? {} : { activeOnly }),

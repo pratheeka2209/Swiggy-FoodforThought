@@ -25,15 +25,19 @@ const scrypt = promisify(crypto.scrypt);
 const reservationService = new ReservationService();
 const swiggyConfig = getSwiggyConfig();
 const swiggyLogger = createSwiggyLogger();
-const foodDiscovery = new SwiggyFoodDiscovery({ config: swiggyConfig, logger: swiggyLogger });
-const restaurantService = new RestaurantService(foodDiscovery);
-const menuService = new MenuService(foodDiscovery);
 const swiggyOAuthService = new SwiggyOAuthService({
   config: swiggyConfig,
   inspectDb,
   transact,
   logger: swiggyLogger
 });
+const foodDiscovery = new SwiggyFoodDiscovery({
+  config: swiggyConfig,
+  logger: swiggyLogger,
+  oauthService: swiggyOAuthService
+});
+const restaurantService = new RestaurantService(foodDiscovery);
+const menuService = new MenuService(foodDiscovery);
 const DAY = 24 * 60 * 60 * 1000;
 const allowedOrigins = new Set((process.env.CORS_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173').split(',').map(value => value.trim()).filter(Boolean));
 
@@ -175,7 +179,11 @@ app.use('/api/swiggy/orders', auth, createSwiggyFoodOrdersRouter({
   oauthService: swiggyOAuthService,
   logger: swiggyLogger
 }));
-app.use('/api/swiggy', auth, createSwiggyRouter({ config: swiggyConfig, logger: swiggyLogger }));
+app.use('/api/swiggy', auth, createSwiggyRouter({
+  config: swiggyConfig,
+  logger: swiggyLogger,
+  oauthService: swiggyOAuthService
+}));
 app.use('/api', auth);
 
 app.get('/api/offers', async (req, res, next) => { try { res.json(await offerAvailability()); } catch (error) { next(error); } });

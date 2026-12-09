@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { TokenCipher, decodeEncryptionKey } from './tokenCipher.js';
 
 const STATE_TTL_MS = 10 * 60 * 1000;
+const ACCESS_TOKEN_REFRESH_WINDOW_MS = 60 * 1000;
 const SWIGGY_ORIGIN = 'https://mcp.swiggy.com';
 
 function oauthError(message, status = 502, code = 'SWIGGY_OAUTH_FAILED') {
@@ -74,6 +75,16 @@ export class SwiggyOAuthService {
       throw oauthError('The Swiggy OAuth service returned an invalid response.');
     }
     if (!response.ok) {
+      if (payload?.error === 'invalid_grant') {
+        throw oauthError(
+          'The Swiggy session is expired or revoked and must be reconnected.',
+          401,
+          'SWIGGY_OAUTH_INVALID_GRANT'
+        );
+      }
+      if (response.status === 401 || response.status === 419) {
+        throw oauthError('The Swiggy OAuth session is no longer valid.', 401, 'SWIGGY_OAUTH_UNAUTHORIZED');
+      }
       throw oauthError('The Swiggy OAuth service rejected the request.', 502, 'SWIGGY_OAUTH_UPSTREAM_ERROR');
     }
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -303,6 +314,51 @@ export class SwiggyOAuthService {
       : { connected: false };
   }
 
+  async getAccessToken(studentId, { forceRefresh = false } = {}) {
+    this.assertEnabled();
+    if (!studentId) throw oauthError('A CampusBite student session is required.', 401);
+
+    let connection = await this.inspectDb(db =>
+      db.swiggyConnections.find(item => item.studentId === studentId) || null
+    );
+    if (!connection) {
+      throw oauthError('No Swiggy account is connected.', 404, 'SWIGGY_NOT_CONNECTED');
+    }
+
+    if (!forceRefresh &&
+        Number.isFinite(connection.expiresAt) &&
+        connection.expiresAt > this.now() + ACCESS_TOKEN_REFRESH_WINDOW_MS) {
+      try {
+        return this.cipher.decrypt(
+          connection.accessToken,
+          `swiggy-connection:${studentId}:access`
+        );
+      } catch {
+        // A damaged access-token envelope can be recovered only through the encrypted refresh token.
+      }
+    }
+
+    await this.refresh(studentId);
+    connection = await this.inspectDb(db =>
+      db.swiggyConnections.find(item => item.studentId === studentId) || null
+    );
+    if (!connection) {
+      throw oauthError('No Swiggy account is connected.', 404, 'SWIGGY_NOT_CONNECTED');
+    }
+    try {
+      return this.cipher.decrypt(
+        connection.accessToken,
+        `swiggy-connection:${studentId}:access`
+      );
+    } catch {
+      throw oauthError(
+        'The stored Swiggy credentials could not be decrypted. Reconnect the account.',
+        503,
+        'SWIGGY_TOKEN_STORAGE_INVALID'
+      );
+    }
+  }
+
   async refresh(studentId) {
     this.assertEnabled();
     const running = this.refreshes.get(studentId);
@@ -321,24 +377,53 @@ export class SwiggyOAuthService {
       db.swiggyConnections.find(item => item.studentId === studentId) || null
     );
     if (!connection) throw oauthError('No Swiggy account is connected.', 404, 'SWIGGY_NOT_CONNECTED');
-    const refreshToken = this.cipher.decrypt(
-      connection.refreshToken,
-      `swiggy-connection:${studentId}:refresh`
-    );
+    let refreshToken;
+    try {
+      refreshToken = this.cipher.decrypt(
+        connection.refreshToken,
+        `swiggy-connection:${studentId}:refresh`
+      );
+    } catch {
+      await this.removeConnection(studentId);
+      throw oauthError(
+        'The stored Swiggy credentials could not be decrypted. Reconnect the account.',
+        503,
+        'SWIGGY_TOKEN_STORAGE_INVALID'
+      );
+    }
     const metadata = await this.loadMetadata();
     const { clientId } = await this.getClientRegistration(metadata);
-    const response = await this.requestJson(metadata.tokenEndpoint, {
-      method: 'POST',
-      body: {
-        grant_type: 'refresh_token',
-        refresh_token: refreshToken,
-        client_id: clientId,
-        resource: metadata.resource
+    let response;
+    try {
+      response = await this.requestJson(metadata.tokenEndpoint, {
+        method: 'POST',
+        body: {
+          grant_type: 'refresh_token',
+          refresh_token: refreshToken,
+          client_id: clientId,
+          resource: metadata.resource
+        }
+      });
+    } catch (error) {
+      if (error.code === 'SWIGGY_OAUTH_INVALID_GRANT') {
+        await this.removeConnection(studentId);
+        throw oauthError(
+          'The Swiggy session is expired or revoked. Reconnect the Swiggy account.',
+          401,
+          'SWIGGY_OAUTH_REAUTH_REQUIRED'
+        );
       }
-    });
+      throw error;
+    }
     const tokenSet = this.validateTokenResponse(response);
     await this.saveTokens(studentId, tokenSet, connection.connectedAt);
     return { connected: true, expiresAt: this.now() + tokenSet.expiresIn * 1000 };
+  }
+
+  async removeConnection(studentId) {
+    await this.transact(db => {
+      db.swiggyConnections = db.swiggyConnections.filter(item => item.studentId !== studentId);
+    });
   }
 
   async disconnect(studentId) {

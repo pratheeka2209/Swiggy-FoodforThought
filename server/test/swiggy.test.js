@@ -1,5 +1,6 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -128,17 +129,171 @@ test('mock MCP tools/call only uses a tool from the runtime catalogue', async ()
   await client.disconnect();
 });
 
-test('live MCP calls are blocked and live transport is not enabled', async () => {
+test('live MCP transport sends the authenticated student token and retries MCP auth once', async () => {
+  const authorizationHeaders = [];
+  const logEntries = [];
+  let token = 'student-a-access-token';
+  let refreshCount = 0;
+  const logger = {
+    info: (event, fields) => logEntries.push({ event, fields }),
+    warn: (event, fields) => logEntries.push({ event, fields })
+  };
+  const liveTransportFactory = (_url, options) => {
+    const authorization = options.requestInit.headers.Authorization;
+    authorizationHeaders.push(authorization);
+    const transport = new MockMcpTransport();
+    const send = transport.send.bind(transport);
+    transport.send = async message => {
+      if (authorizationHeaders.length === 1 && message.method === 'tools/list') {
+        queueMicrotask(() => transport.onmessage?.({
+          jsonrpc: '2.0',
+          id: message.id,
+          error: { code: -32001, message: 'Unauthorized' }
+        }));
+        return;
+      }
+      await send(message);
+    };
+    return transport;
+  };
   const client = new SwiggyMcpClient({
     mode: 'live',
     liveUrl: 'https://mcp.swiggy.com/food',
-    accessToken: 'test-only-token',
+    accessTokenProvider: async ({ forceRefresh }) => {
+      if (forceRefresh) {
+        refreshCount++;
+        token = 'student-a-rotated-access-token';
+      }
+      return token;
+    },
+    liveTransportFactory,
+    logger
+  });
+  const result = await client.callTool({
+    name: 'search_restaurants',
+    arguments: { query: 'popular restaurants' }
+  });
+  assert.ok(Array.isArray(result.restaurants));
+  assert.deepEqual(authorizationHeaders, [
+    'Bearer student-a-access-token',
+    'Bearer student-a-rotated-access-token'
+  ]);
+  assert.equal(refreshCount, 1);
+  assert.equal(JSON.stringify(result).includes('student-a-'), false);
+  assert.equal(JSON.stringify(logEntries).includes('student-a-'), false);
+  await client.disconnect();
+});
+
+test('live MCP HTTP 401 refreshes the student token before retrying', async () => {
+  const authorizationHeaders = [];
+  let token = 'expired-student-token';
+  const client = new SwiggyMcpClient({
+    mode: 'live',
+    liveUrl: 'https://mcp.swiggy.com/food',
+    accessTokenProvider: async ({ forceRefresh }) => {
+      if (forceRefresh) token = 'refreshed-student-token';
+      return token;
+    },
+    liveTransportFactory: (_url, options) => {
+      authorizationHeaders.push(options.requestInit.headers.Authorization);
+      const transport = new MockMcpTransport();
+      const send = transport.send.bind(transport);
+      transport.send = async message => {
+        if (authorizationHeaders.length === 1 && message.method === 'tools/list') {
+          throw Object.assign(new Error('Unauthorized'), { status: 401 });
+        }
+        await send(message);
+      };
+      return transport;
+    },
     logger: createSwiggyLogger()
   });
+
+  const result = await client.callTool({
+    name: 'search_restaurants',
+    arguments: { query: 'popular restaurants' }
+  });
+  assert.ok(Array.isArray(result.restaurants));
+  assert.deepEqual(authorizationHeaders, [
+    'Bearer expired-student-token',
+    'Bearer refreshed-student-token'
+  ]);
+  await client.disconnect();
+});
+
+test('repeated live MCP authentication failures are sanitized and never logged', async () => {
+  const logEntries = [];
+  let token = 'private-student-token';
+  const client = new SwiggyMcpClient({
+    mode: 'live',
+    liveUrl: 'https://mcp.swiggy.com/food',
+    accessTokenProvider: async ({ forceRefresh }) => {
+      if (forceRefresh) token = 'rotated-private-student-token';
+      return token;
+    },
+    liveTransportFactory: () => {
+      const transport = new MockMcpTransport();
+      const send = transport.send.bind(transport);
+      transport.send = async message => {
+        if (message.method === 'tools/list') {
+          throw Object.assign(
+            new Error(`Unauthorized ${token}`),
+            { status: 401 }
+          );
+        }
+        await send(message);
+      };
+      return transport;
+    },
+    logger: {
+      info: (event, fields) => logEntries.push({ event, fields }),
+      warn: (event, fields) => logEntries.push({ event, fields })
+    }
+  });
+
   await assert.rejects(
-    client.callTool({ name: 'anything', arguments: {} }),
-    error => error.status === 503 && error.code === 'LIVE_MCP_NOT_ENABLED'
+    client.callTool({ name: 'search_restaurants', arguments: { query: 'biryani' } }),
+    error => error.status === 401 &&
+      error.code === 'SWIGGY_MCP_AUTHENTICATION_FAILED' &&
+      error.message === 'Swiggy MCP authentication failed.'
   );
+  assert.equal(JSON.stringify(logEntries).includes('private-student-token'), false);
+  assert.equal(JSON.stringify(logEntries).includes('rotated-private-student-token'), false);
+  await client.disconnect();
+});
+
+test('live MCP upstream errors are sanitized before returning or logging', async () => {
+  const logEntries = [];
+  const privateToken = 'private-token-in-upstream-error';
+  const client = new SwiggyMcpClient({
+    mode: 'live',
+    liveUrl: 'https://mcp.swiggy.com/food',
+    accessTokenProvider: async () => privateToken,
+    liveTransportFactory: () => {
+      const transport = new MockMcpTransport();
+      const send = transport.send.bind(transport);
+      transport.send = async message => {
+        if (message.method === 'tools/list') {
+          throw new Error(`Upstream request failed with ${privateToken}`);
+        }
+        await send(message);
+      };
+      return transport;
+    },
+    logger: {
+      info: (event, fields) => logEntries.push({ event, fields }),
+      warn: (event, fields) => logEntries.push({ event, fields })
+    }
+  });
+
+  await assert.rejects(
+    client.callTool({ name: 'search_restaurants', arguments: { query: 'biryani' } }),
+    error => error.status === 502 &&
+      error.code === 'SWIGGY_MCP_REQUEST_FAILED' &&
+      error.message === 'Swiggy MCP request failed.'
+  );
+  assert.equal(JSON.stringify(logEntries).includes(privateToken), false);
+  await client.disconnect();
 });
 
 test('restaurant discovery fails closed when configured for live mode', async () => {
@@ -148,8 +303,50 @@ test('restaurant discovery fails closed when configured for live mode', async ()
   });
   await assert.rejects(
     discovery.searchRestaurants('student-id', { query: 'biryani' }),
-    error => error.status === 503 && error.code === 'SWIGGY_LIVE_TRANSPORT_NOT_CONNECTED'
+    error => error.status === 503 && error.code === 'SWIGGY_OAUTH_UNAVAILABLE'
   );
+});
+
+test('food discovery binds MCP authentication to the requesting student', async () => {
+  const config = getSwiggyConfig({
+    SWIGGY_MCP_MODE: 'live',
+    SWIGGY_OAUTH_ENABLED: 'true',
+    SWIGGY_OAUTH_APPROVED: 'true',
+    SWIGGY_OAUTH_REDIRECT_URI: 'https://campusbite.example/api/swiggy/oauth/callback',
+    SWIGGY_TOKEN_ENCRYPTION_KEY: crypto.randomBytes(32).toString('base64')
+  });
+  const students = [];
+  const authorizationHeaders = [];
+  const discovery = new SwiggyFoodDiscovery({
+    config,
+    oauthService: {
+      getAccessToken: async studentId => {
+        students.push(studentId);
+        return `access-for-${studentId}`;
+      }
+    },
+    liveTransportFactory: (_url, options) => {
+      authorizationHeaders.push(options.requestInit.headers.Authorization);
+      return new MockMcpTransport();
+    },
+    logger: createSwiggyLogger()
+  });
+
+  await discovery.searchRestaurants('student-a', { query: 'biryani' });
+  await discovery.searchRestaurants('student-b', { query: 'biryani' });
+  assert.deepEqual(students, ['student-a', 'student-b']);
+  assert.deepEqual(authorizationHeaders, [
+    'Bearer access-for-student-a',
+    'Bearer access-for-student-b'
+  ]);
+  await assert.rejects(
+    discovery.updateFoodCart('student-a', { restaurantId: 'restaurant-a', cartItems: [] }),
+    error => error.status === 503 && error.code === 'SWIGGY_LIVE_OPERATION_NOT_ENABLED'
+  );
+  await Promise.all([
+    discovery.getClient('student-a').disconnect(),
+    discovery.getClient('student-b').disconnect()
+  ]);
 });
 
 test('Swiggy order adapter skips order tools absent from runtime tools/list', async () => {

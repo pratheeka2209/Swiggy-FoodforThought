@@ -39,7 +39,16 @@ function makeStore() {
   };
 }
 
-function makeOAuthHarness({ now = () => Date.now() } = {}) {
+function makeOAuthHarness({
+  now = () => Date.now(),
+  refreshResponse = () => jsonResponse({
+    access_token: 'rotated-access-token',
+    refresh_token: 'rotated-refresh-token',
+    token_type: 'Bearer',
+    expires_in: 3600,
+    scope: 'mcp:tools'
+  })
+} = {}) {
   const store = makeStore();
   const calls = [];
   const fetchImpl = async (url, options = {}) => {
@@ -65,15 +74,7 @@ function makeOAuthHarness({ now = () => Date.now() } = {}) {
           scope: 'mcp:tools'
         });
       }
-      if (body.grant_type === 'refresh_token') {
-        return jsonResponse({
-          access_token: 'rotated-access-token',
-          refresh_token: 'rotated-refresh-token',
-          token_type: 'Bearer',
-          expires_in: 3600,
-          scope: 'mcp:tools'
-        });
-      }
+      if (body.grant_type === 'refresh_token') return refreshResponse(body);
     }
     if (parsedUrl.pathname === '/auth/logout') return new Response(null, { status: 204 });
     return jsonResponse({ error: 'unexpected request' }, 404);
@@ -203,6 +204,75 @@ test('refresh rotates the per-student token pair and disconnect revokes then del
   assert.equal(store.db.swiggyConnections.length, 0);
   const logoutCall = calls.find(call => new URL(call.url).pathname === '/auth/logout');
   assert.equal(logoutCall.options.headers.authorization, 'Bearer rotated-access-token');
+});
+
+test('access tokens are isolated per student and never included in OAuth status', async () => {
+  const { service, store } = makeOAuthHarness();
+  for (const studentId of ['student-a', 'student-b']) {
+    const { authorizationUrl } = await service.startConnection(studentId);
+    await service.completeCallback({
+      code: studentId,
+      state: new URL(authorizationUrl).searchParams.get('state')
+    });
+  }
+
+  assert.equal(await service.getAccessToken('student-a'), 'access-for-student-a');
+  assert.equal(await service.getAccessToken('student-b'), 'access-for-student-b');
+  const status = await service.getStatus('student-a');
+  assert.equal(status.connected, true);
+  assert.equal(status.scope, 'mcp:tools');
+  assert.equal(JSON.stringify(status).includes('access-for-'), false);
+  assert.equal(JSON.stringify(store.db).includes('access-for-'), false);
+});
+
+test('accessing an expired token refreshes and persists the rotated encrypted token pair', async () => {
+  let time = 1_700_000_000_000;
+  const { service, store, calls } = makeOAuthHarness({ now: () => time });
+  const { authorizationUrl } = await service.startConnection('student-a');
+  await service.completeCallback({
+    code: 'student-a',
+    state: new URL(authorizationUrl).searchParams.get('state')
+  });
+  time += 3550 * 1000;
+
+  assert.equal(await service.getAccessToken('student-a'), 'rotated-access-token');
+  const refreshCall = calls.find(call =>
+    call.url.endsWith('/auth/token') &&
+    JSON.parse(call.options.body).grant_type === 'refresh_token'
+  );
+  assert.equal(JSON.parse(refreshCall.options.body).refresh_token, 'refresh-for-student-a');
+  const connection = store.db.swiggyConnections[0];
+  const cipher = new TokenCipher(Buffer.from(service.config.oauth.encryptionKey, 'base64'));
+  assert.equal(
+    cipher.decrypt(connection.refreshToken, 'swiggy-connection:student-a:refresh'),
+    'rotated-refresh-token'
+  );
+  assert.equal(JSON.stringify(store.db).includes('rotated-access-token'), false);
+});
+
+test('missing and revoked Swiggy credentials fail closed and revoked connections are removed', async () => {
+  const missing = makeOAuthHarness();
+  await assert.rejects(
+    missing.service.getAccessToken('student-without-link'),
+    error => error.status === 404 && error.code === 'SWIGGY_NOT_CONNECTED'
+  );
+
+  let time = 1_700_000_000_000;
+  const revoked = makeOAuthHarness({
+    now: () => time,
+    refreshResponse: () => jsonResponse({ error: 'invalid_grant' }, 400)
+  });
+  const { authorizationUrl } = await revoked.service.startConnection('student-a');
+  await revoked.service.completeCallback({
+    code: 'student-a',
+    state: new URL(authorizationUrl).searchParams.get('state')
+  });
+  time += 3550 * 1000;
+  await assert.rejects(
+    revoked.service.getAccessToken('student-a'),
+    error => error.status === 401 && error.code === 'SWIGGY_OAUTH_REAUTH_REQUIRED'
+  );
+  assert.equal(revoked.store.db.swiggyConnections.length, 0);
 });
 
 test('expired OAuth state cannot complete a connection', async () => {

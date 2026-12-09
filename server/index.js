@@ -1,0 +1,343 @@
+import 'dotenv/config';
+import express from 'express';
+import cors from 'cors';
+import crypto from 'node:crypto';
+import { promisify } from 'node:util';
+import { inspectDb, transact } from './store.js';
+import { RestaurantService, MenuService, ReservationService } from './services/MockServices.js';
+import batchbiteRouter from './batchbite.js';
+import { createSmartMealRouter } from './smartMealRoutes.js';
+
+const app = express();
+const port = Number(process.env.PORT) || 4000;
+const scrypt = promisify(crypto.scrypt);
+const restaurantService = new RestaurantService();
+const menuService = new MenuService();
+const reservationService = new ReservationService();
+const DAY = 24 * 60 * 60 * 1000;
+const allowedOrigins = new Set((process.env.CORS_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173').split(',').map(value => value.trim()).filter(Boolean));
+
+app.use(cors({ origin(origin, cb) { cb(null, !origin || allowedOrigins.has(origin)); } }));
+app.use(express.json({ limit: '32kb' }));
+app.use(express.urlencoded({ extended: false, limit: '32kb' }));
+app.use((req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
+
+const fail = (res, status, message) => res.status(status).json({ error: message });
+const id = prefix => `${prefix}-${crypto.randomUUID()}`;
+const tokenHash = token => crypto.createHash('sha256').update(token).digest('hex');
+const clean = value => typeof value === 'string' ? value.trim() : '';
+const positiveInt = value => Number.isSafeInteger(Number(value)) && Number(value) > 0;
+const offers = [
+  { id: 'biryani', name: 'Dum Biryani Feast', restaurant: 'The Spice Route', image: 'https://images.unsplash.com/photo-1563379091339-03246963d96c?auto=format&fit=crop&w=900&q=80', category: 'Non-veg', original: 180, individualPrice: 120, available: 30, ends: 'Collect by 9:30 PM', area: 'North Campus', tiers: [{ min: 1, price: 120 }, { min: 5, price: 100 }, { min: 10, price: 85 }, { min: 20, price: 70 }] },
+  { id: 'thali', name: 'Homestyle Veg Thali', restaurant: "Amma's Kitchen", image: 'https://images.unsplash.com/photo-1546833999-b9f581a1996d?auto=format&fit=crop&w=900&q=80', category: 'Veg', original: 160, individualPrice: 110, available: 24, ends: 'Collect by 8:45 PM', area: 'North Campus', tiers: [{ min: 1, price: 110 }, { min: 5, price: 95 }, { min: 10, price: 80 }, { min: 20, price: 65 }] },
+  { id: 'pizza', name: 'Classic Margherita', restaurant: 'Campus Oven', image: 'https://images.unsplash.com/photo-1513104890138-7c749659a591?auto=format&fit=crop&w=900&q=80', category: 'Veg', original: 220, individualPrice: 150, available: 16, ends: 'Collect by 10 PM', area: 'Engineering Gate', tiers: [{ min: 1, price: 150 }, { min: 5, price: 130 }, { min: 10, price: 110 }, { min: 20, price: 90 }] },
+  { id: 'dosa', name: 'Masala Dosa Box', restaurant: 'Dosa Corner', image: 'https://images.unsplash.com/photo-1589301760014-d929f3979dbc?auto=format&fit=crop&w=900&q=80', category: 'Veg', original: 130, individualPrice: 90, available: 20, ends: 'Collect by 9 PM', area: 'Library Road', tiers: [{ min: 1, price: 90 }, { min: 5, price: 75 }, { min: 10, price: 60 }, { min: 20, price: 50 }] },
+  { id: 'paneer-butter-masala', name: 'Paneer Butter Masala', restaurant: 'Punjab Junction', image: 'https://images.unsplash.com/photo-1603894584373-5ac82b2ae398?auto=format&fit=crop&w=900&q=85', category: 'Veg', original: 190, individualPrice: 145, available: 18, ends: 'Collect by 9:15 PM', area: 'North Campus', tiers: [{ min: 1, price: 145 }, { min: 5, price: 125 }, { min: 10, price: 110 }, { min: 20, price: 95 }] },
+  { id: 'veg-jalfrezi', name: 'Vegetable Jalfrezi', restaurant: 'Green Chilli', image: 'https://images.unsplash.com/photo-1567188040759-fb8a883dc6d8?auto=format&fit=crop&w=900&q=85', category: 'Veg', original: 170, individualPrice: 125, available: 16, ends: 'Collect by 9:20 PM', area: 'North Campus', tiers: [{ min: 1, price: 125 }, { min: 5, price: 110 }, { min: 10, price: 95 }, { min: 20, price: 80 }] },
+  { id: 'crispy-samosas', name: 'Crispy Samosas', restaurant: 'Chaat Street', image: 'https://images.unsplash.com/photo-1601050690597-df0568f70950?auto=format&fit=crop&w=900&q=85', category: 'Veg', original: 90, individualPrice: 65, available: 24, ends: 'Collect by 8:30 PM', area: 'Library Road', tiers: [{ min: 1, price: 65 }, { min: 5, price: 55 }, { min: 10, price: 45 }, { min: 20, price: 35 }] }
+];
+const initialSessions = [
+  { id: 's1', title: 'First-Year Food Buddies', restaurant: 'Café Mocha, University Road', cuisine: 'Any cuisine', budget: 180, time: 'Today · 7:30 PM', date: 'Today · 7:30 PM', people: 3, capacity: 6, tag: 'New here? Join us!', emoji: '👋', members: ['Aarav', 'Priya', 'Ishita'], memberIds: [], host: 'Aarav', hostId: null, department: 'Computer Science', interests: ['movies', 'music', 'travel'], status: 'open', waitlist: [], waitlistIds: [] },
+  { id: 's2', title: 'South Indian comfort food', restaurant: 'Dosa Corner, Library Road', cuisine: 'South Indian', budget: 120, time: 'Today · 8:00 PM', date: 'Today · 8:00 PM', people: 4, capacity: 6, tag: 'Easygoing dinner', emoji: '🥞', members: ['Riya', 'Kabir', 'Dev', 'Ananya'], memberIds: [], host: 'Riya', hostId: null, department: 'Mechanical', interests: ['food', 'cricket', 'coding'], status: 'open', waitlist: [], waitlistIds: [] },
+  { id: 's3', title: 'Budget dinner crew', restaurant: "Amma's Kitchen, North Campus", cuisine: 'North Indian', budget: 100, time: 'Today · 8:30 PM', date: 'Today · 8:30 PM', people: 2, capacity: 5, tag: 'Under ₹100', emoji: '🍲', members: ['Neha', 'Arjun'], memberIds: [], host: 'Neha', hostId: null, department: 'Civil', interests: ['books', 'hiking'], status: 'open', waitlist: [], waitlistIds: [] },
+  { id: 's4', title: 'Pizza & new friends', restaurant: 'Campus Oven, Engineering Gate', cuisine: 'Italian', budget: 250, time: 'Tomorrow · 7:00 PM', date: 'Tomorrow · 7:00 PM', people: 2, capacity: 4, tag: 'First meet-up', emoji: '🍕', members: ['Sana', 'Vikram'], memberIds: [], host: 'Sana', hostId: null, department: 'Electronics', interests: ['gaming', 'music', 'art'], status: 'open', waitlist: [], waitlistIds: [] }
+];
+
+async function auth(req, res, next) {
+  try {
+    const value = req.get('authorization') || '';
+    const token = value.startsWith('Bearer ') ? value.slice(7) : '';
+    if (!token) return fail(res, 401, 'Sign in to continue.');
+    const found = await inspectDb(db => {
+      const session = db.authSessions.find(s => s.tokenHash === tokenHash(token) && s.expiresAt > Date.now());
+      const user = session && db.students.find(s => s.id === session.studentId);
+      return user ? { id: user.id, name: user.name, email: user.email } : null;
+    });
+    if (!found) return fail(res, 401, 'Your session has expired. Sign in again.');
+    req.user = found;
+    next();
+  } catch (error) { next(error); }
+}
+
+app.get('/api/health', (req, res) => res.json({ ok: true, mode: 'demo' }));
+app.post('/api/auth/register', async (req, res, next) => {
+  try {
+    const name = clean(req.body?.name), email = clean(req.body?.email).toLowerCase(), password = req.body?.password;
+    if (name.length < 2 || name.length > 80) return fail(res, 400, 'Name must be between 2 and 80 characters.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return fail(res, 400, 'Enter a valid email address.');
+    if (typeof password !== 'string' || password.length < 10 || password.length > 200) return fail(res, 400, 'Password must be at least 10 characters.');
+    const salt = crypto.randomBytes(16).toString('hex');
+    const passwordHash = (await scrypt(password, salt, 64)).toString('hex');
+    const created = await transact(db => {
+      if (db.students.some(s => s.email?.toLowerCase() === email)) return { conflict: true };
+      const student = { id: id('st'), name, email, college: clean(req.body.college).slice(0, 120), year: '1st year', preference: 'Any', budget: 150, department: '', interests: [], passwordHash, passwordSalt: salt, createdAt: new Date().toISOString() };
+      db.students.push(student);
+      return { student };
+    });
+    if (created.conflict) return fail(res, 409, 'An account with that email already exists.');
+    const session = await issueSession(created.student.id);
+    res.status(201).json({ token: session.token, student: publicStudent(created.student) });
+  } catch (error) { next(error); }
+});
+app.post('/api/auth/login', async (req, res, next) => {
+  try {
+    const email = clean(req.body?.email).toLowerCase(), password = req.body?.password;
+    if (!email || typeof password !== 'string') return fail(res, 400, 'Email and password are required.');
+    const student = await inspectDb(db => db.students.find(s => s.email?.toLowerCase() === email) || null);
+    if (!student?.passwordHash || !student.passwordSalt) return fail(res, 401, 'Email or password is incorrect.');
+    const candidate = await scrypt(password, student.passwordSalt, 64);
+    if (!crypto.timingSafeEqual(candidate, Buffer.from(student.passwordHash, 'hex'))) return fail(res, 401, 'Email or password is incorrect.');
+    const session = await issueSession(student.id);
+    res.json({ token: session.token, student: publicStudent(student) });
+  } catch (error) { next(error); }
+});
+// Compatibility aliases retained for clients using the original onboarding paths.
+app.post('/api/students/register', async (req, res, next) => {
+  try {
+    const name = clean(req.body?.name), email = clean(req.body?.email).toLowerCase(), password = req.body?.password;
+    if (name.length < 2 || name.length > 80 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || typeof password !== 'string' || password.length < 10) return fail(res, 400, 'Provide a valid name, email, and password of at least 10 characters.');
+    const salt = crypto.randomBytes(16).toString('hex'), passwordHash = (await scrypt(password, salt, 64)).toString('hex');
+    const result = await transact(db => { if (db.students.some(s => s.email?.toLowerCase() === email)) return null; const student = { id: id('st'), name, email, college: clean(req.body.college).slice(0, 120), year: clean(req.body.year) || '1st year', preference: req.body.preference || 'Any', budget: Number(req.body.budget) || 150, department: '', interests: [], passwordHash, passwordSalt: salt }; db.students.push(student); return student; });
+    if (!result) return fail(res, 409, 'An account with that email already exists.');
+    const session = await issueSession(result.id); res.status(201).json({ token: session.token, student: publicStudent(result) });
+  } catch (error) { next(error); }
+});
+app.post('/api/students/login', async (req, res, next) => {
+  try {
+    const email = clean(req.body?.email).toLowerCase(), password = req.body?.password;
+    if (!email || typeof password !== 'string') return fail(res, 400, 'Email and password are required.');
+    const student = await inspectDb(db => db.students.find(s => s.email?.toLowerCase() === email) || null);
+    if (!student?.passwordHash || typeof student.passwordSalt !== 'string') return fail(res, 401, 'Email or password is incorrect.');
+    const candidate = await scrypt(password, student.passwordSalt, 64);
+    if (!crypto.timingSafeEqual(candidate, Buffer.from(student.passwordHash, 'hex'))) return fail(res, 401, 'Email or password is incorrect.');
+    const session = await issueSession(student.id); res.json({ token: session.token, student: publicStudent(student) });
+  } catch (error) { next(error); }
+});
+async function issueSession(studentId) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  await transact(db => { db.authSessions = db.authSessions.filter(s => s.expiresAt > Date.now()); db.authSessions.push({ tokenHash: tokenHash(token), studentId, expiresAt: Date.now() + 30 * DAY }); });
+  return { token };
+}
+const publicStudent = student => { const { passwordHash, passwordSalt, ...safe } = student; return safe; };
+app.post('/api/auth/logout', auth, async (req, res, next) => {
+  try { const token = req.get('authorization').slice(7); await transact(db => { db.authSessions = db.authSessions.filter(s => s.tokenHash !== tokenHash(token)); }); res.json({ ok: true }); } catch (error) { next(error); }
+});
+app.get('/api/auth/me', auth, async (req, res, next) => {
+  try { const student = await inspectDb(db => db.students.find(s => s.id === req.user.id)); res.json({ student: publicStudent(student) }); } catch (error) { next(error); }
+});
+app.use('/api/batchbite', auth, batchbiteRouter);
+app.use('/api/smart-meals', auth, createSmartMealRouter({ getAvailableMeals: offerAvailability }));
+app.use('/api', auth);
+
+app.get('/api/offers', async (req, res, next) => { try { res.json(await offerAvailability()); } catch (error) { next(error); } });
+app.get('/api/restaurants', async (req, res, next) => { try { res.json(await restaurantService.list()); } catch (error) { next(error); } });
+app.get('/api/menu', async (req, res, next) => { try { res.json(await menuService.list()); } catch (error) { next(error); } });
+async function offerAvailability() {
+  return inspectDb(db => offers.map(o => ({ ...o, available: Math.max(0, o.available - inventoryUsed(db, o.id)) })));
+}
+function inventoryUsed(db, offerId, exceptGroup = null) {
+  const individual = db.individualOrders.filter(o => o.offerId === offerId && !o.cancelled).reduce((n, o) => n + o.quantity, 0);
+  return individual + db.groups.filter(g => g.offerId === offerId && g.id !== exceptGroup && !['Cancelled', 'cancelled'].includes(g.status)).reduce((n, g) => n + g.members.reduce((sum, m) => sum + m.quantity, 0), 0);
+}
+
+app.get('/api/students/profile', async (req, res, next) => {
+  try { const student = await inspectDb(db => db.students.find(s => s.id === req.user.id)); res.json(publicStudent(student)); } catch (error) { next(error); }
+});
+app.put('/api/students/profile', async (req, res, next) => {
+  try {
+    const { name, college, year, preference, budget, department, interests } = req.body || {};
+    if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 80) return fail(res, 400, 'Name must be between 2 and 80 characters.');
+    if (budget !== undefined && (!Number.isFinite(Number(budget)) || Number(budget) < 1 || Number(budget) > 100000)) return fail(res, 400, 'Budget must be a positive amount.');
+    if (preference !== undefined && !['Veg', 'Non-veg', 'Any'].includes(preference)) return fail(res, 400, 'Choose a valid food preference.');
+    if (interests !== undefined && (!Array.isArray(interests) || interests.some(x => typeof x !== 'string' || x.length > 40))) return fail(res, 400, 'Interests must be a list of short text values.');
+    const result = await transact(db => {
+      const student = db.students.find(s => s.id === req.user.id);
+      Object.assign(student, { name: name.trim(), college: clean(college).slice(0, 120), year: clean(year).slice(0, 40) || '1st year', preference: preference || 'Any', budget: Number(budget) || 150, department: clean(department).slice(0, 80), interests: interests || [] });
+      return publicStudent(student);
+    });
+    res.json(result);
+  } catch (error) { next(error); }
+});
+
+app.get('/api/recommendations', async (req, res, next) => {
+  try {
+    const student = await inspectDb(db => db.students.find(s => s.id === req.user.id));
+    const budget = req.query.budget === undefined ? student.budget || 150 : Number(req.query.budget), preference = req.query.preference || student.preference || 'Any';
+    if (!Number.isFinite(budget) || budget < 1 || budget > 100000) return fail(res, 400, 'Budget must be between 1 and 100000.');
+    if (!['Veg', 'Non-veg', 'Any'].includes(preference)) return fail(res, 400, 'Choose a valid food preference.');
+    res.json((await offerAvailability()).filter(o => (preference === 'Any' || o.category === preference) && o.tiers[0].price <= budget).map(offer => ({ offer, reason: `Matches your ${preference.toLowerCase()} preference and ₹${budget} budget.` })));
+  } catch (error) { next(error); }
+});
+app.use('/api', batchbiteRouter);
+app.post('/api/groups/:id/confirm', async (req, res, next) => {
+  try {
+    const result = await transact(db => {
+      const group = db.groups.find(item => item.id === req.params.id);
+      if (!group) return { error: [404, 'Group not found.'] };
+      if (group.organizerId !== req.user.id) return { error: [403, 'Only the organizer can finalize this group.'] };
+      if (group.status !== 'Open') return { error: [409, 'This group is no longer open.'] };
+      const meal = offers.find(item => item.id === group.offerId), quantity = group.members.reduce((sum, member) => sum + member.quantity, 0);
+      if (quantity > meal.available - inventoryUsed(db, meal.id, group.id)) return { error: [409, 'Order exceeds available inventory.'] };
+      group.status = 'Payment Pending'; group.finalQuantity = quantity; group.finalPrice = [...meal.tiers].reverse().find(item => quantity >= item.min).price;
+      group.finalisedAt = new Date().toISOString(); group.members.forEach(member => { member.amount = member.quantity * group.finalPrice; member.paymentStatus = 'Pending'; });
+      return { id: group.id, name: group.name, code: group.inviteCode, offerId: group.offerId, status: group.status, finalPrice: group.finalPrice, totalQuantity: quantity, members: group.members.map(({ studentId, ...member }) => member) };
+    });
+    if (result.error) return fail(res, ...result.error);
+    res.status(202).json({ ...result, message: 'Group finalized. Each member must pay their own simulated share through the BatchBite group dashboard.' });
+  } catch (error) { next(error); }
+});
+app.patch('/api/orders/:id/status', async (req, res, next) => {
+  try {
+    const statuses = ['confirmed · simulated', 'preparing · simulated', 'ready for collection · simulated', 'collected · simulated'];
+    const requested = clean(req.body?.status).toLowerCase();
+    if (!statuses.includes(requested)) return fail(res, 400, 'Invalid simulated order status.');
+    const result = await transact(db => {
+      const order = [...db.individualOrders, ...db.groupOrders, ...db.orders].find(x => x.id === req.params.id && x.studentId === req.user.id);
+      if (!order) return { error: [404, 'Order not found.'] };
+      const current = statuses.indexOf(String(order.status || '').toLowerCase());
+      if (current < 0 || statuses.indexOf(requested) < current) return { error: [409, 'Order status cannot move backwards.'] };
+      order.status = requested.replace(/^\w/, c => c.toUpperCase()); return order;
+    });
+    if (result.error) return fail(res, ...result.error); res.json(result);
+  } catch (error) { next(error); }
+});
+app.get('/api/favorites', async (req, res, next) => {
+  try { res.json(await inspectDb(db => db.favorites.filter(f => f.studentId === req.user.id).map(f => f.offerId))); } catch (error) { next(error); }
+});
+app.post('/api/favorites/:offerId', async (req, res, next) => {
+  try {
+    if (!offers.some(o => o.id === req.params.offerId)) return fail(res, 404, 'Offer not found.');
+    await transact(db => { if (!db.favorites.some(f => f.studentId === req.user.id && f.offerId === req.params.offerId)) db.favorites.push({ studentId: req.user.id, offerId: req.params.offerId, createdAt: new Date().toISOString() }); });
+    res.status(201).json({ offerId: req.params.offerId, saved: true });
+  } catch (error) { next(error); }
+});
+app.delete('/api/favorites/:offerId', async (req, res, next) => {
+  try { if (!offers.some(offer => offer.id === req.params.offerId)) return fail(res, 404, 'Offer not found.'); await transact(db => { db.favorites = db.favorites.filter(f => !(f.studentId === req.user.id && f.offerId === req.params.offerId)); }); res.json({ offerId: req.params.offerId, saved: false }); } catch (error) { next(error); }
+});
+
+function mergeSessions(db) {
+  const all = new Map(initialSessions.map(s => [s.id, structuredClone(s)]));
+  for (const s of db.sessions) all.set(s.id, s);
+  return [...all.values()];
+}
+function sessionView(s, viewerId) {
+  const { memberIds, waitlistIds, hostId, ...safe } = s;
+  return { ...safe, people: s.members.length, members: [...s.members], waitlist: [...(s.waitlist || [])], viewerMember: !!memberIds?.includes(viewerId), viewerWaitlisted: !!waitlistIds?.includes(viewerId), viewerHost: !!hostId && hostId === viewerId };
+}
+app.get('/api/sessions', async (req, res, next) => {
+  try { res.json(await inspectDb(db => mergeSessions(db).map(s => sessionView(s, req.user.id)))); } catch (error) { next(error); }
+});
+app.post('/api/sessions', async (req, res, next) => {
+  try {
+    const { title, restaurant, cuisine, budget, capacity, department, interests, date, time, tag } = req.body || {};
+    const cap = Number(capacity), amount = Number(budget);
+    if (clean(title).length < 3 || clean(title).length > 100 || clean(restaurant).length < 3 || clean(restaurant).length > 150) return fail(res, 400, 'Enter a table title and public restaurant.');
+    if (!Number.isInteger(cap) || cap < 2 || cap > 12 || !Number.isFinite(amount) || amount < 1 || amount > 100000) return fail(res, 400, 'Choose a table size of 2–12 and a valid budget.');
+    const session = { id: id('s'), title: title.trim(), restaurant: restaurant.trim(), cuisine: clean(cuisine).slice(0, 60) || 'Any cuisine', budget: amount, time: clean(time || date).slice(0, 80) || 'Today', date: clean(date || time).slice(0, 80) || 'Today', capacity: cap, people: 1, members: [req.user.name], memberIds: [req.user.id], host: req.user.name, hostId: req.user.id, department: clean(department).slice(0, 80), interests: Array.isArray(interests) ? interests.filter(x => typeof x === 'string').slice(0, 20) : [], tag: clean(tag).slice(0, 80) || 'New table', emoji: '🍽️', status: 'open', waitlist: [], waitlistIds: [], createdAt: new Date().toISOString() };
+    await transact(db => { db.sessions.push(session); });
+    res.status(201).json(sessionView(session, req.user.id));
+  } catch (error) { next(error); }
+});
+app.post('/api/sessions/:id/join', async (req, res, next) => {
+  try {
+    const result = await transact(db => {
+      const s = mergeSessions(db).find(x => x.id === req.params.id);
+      if (!s) return { error: [404, 'Dining session not found.'] };
+      if (s.status !== 'open') return { error: [409, 'This table is closed to new members.'] };
+      if (s.memberIds?.includes(req.user.id) || s.members.includes(req.user.name)) return { error: [409, 'You have already joined this table.'] };
+      if (s.waitlistIds?.includes(req.user.id)) return { error: [409, 'You are already on the waitlist.'] };
+      s.memberIds ||= []; s.waitlistIds ||= []; s.members ||= []; s.waitlist ||= [];
+      while (s.memberIds.length < s.members.length) s.memberIds.unshift(null);
+      while (s.waitlistIds.length < s.waitlist.length) s.waitlistIds.push(null);
+      if (s.members.length >= s.capacity) {
+        s.waitlist.push(req.user.name); s.waitlistIds.push(req.user.id); saveSession(db, s);
+        return { session: sessionView(s, req.user.id), waitlisted: true };
+      }
+      s.members.push(req.user.name); s.memberIds.push(req.user.id); s.people = s.members.length; saveSession(db, s);
+      return { session: sessionView(s, req.user.id), waitlisted: false };
+    });
+    if (result.error) return fail(res, ...result.error);
+    res.json({ ...result.session, waitlisted: result.waitlisted });
+  } catch (error) { next(error); }
+});
+function saveSession(db, s) { const at = db.sessions.findIndex(x => x.id === s.id); if (at >= 0) db.sessions[at] = s; else db.sessions.push(s); }
+function promoteWaitlist(s) {
+  s.memberIds ||= []; s.waitlistIds ||= []; s.members ||= []; s.waitlist ||= [];
+  if (s.waitlist.length && s.members.length < s.capacity) {
+    s.members.push(s.waitlist.shift());
+    if (s.waitlistIds.length) s.memberIds.push(s.waitlistIds.shift());
+    s.people = s.members.length;
+  }
+}
+app.post('/api/sessions/:id/leave', async (req, res, next) => {
+  try {
+    const result = await transact(db => {
+      const s = db.sessions.find(x => x.id === req.params.id);
+      if (!s) return { error: [404, 'Session not found.'] };
+      s.memberIds ||= Array(s.members.length).fill(null); s.waitlistIds ||= [];
+      const waiting = s.waitlistIds.indexOf(req.user.id);
+      if (waiting >= 0) { s.waitlistIds.splice(waiting, 1); s.waitlist.splice(waiting, 1); }
+      else {
+        const member = s.memberIds.indexOf(req.user.id);
+        if (member < 0) return { error: [404, 'You are not a participant in this table.'] };
+        s.memberIds.splice(member, 1); s.members.splice(member, 1); promoteWaitlist(s);
+      }
+      s.people = s.members.length; return sessionView(s, req.user.id);
+    });
+    if (result.error) return fail(res, ...result.error);
+    res.json(result);
+  } catch (error) { next(error); }
+});
+async function hostTransition(req, res, status) {
+  const result = await transact(db => {
+    const s = db.sessions.find(x => x.id === req.params.id);
+    if (!s) return { error: [404, 'Session not found.'] };
+    if (s.hostId !== req.user.id) return { error: [403, 'Only the host can change this table.'] };
+    if (s.status !== 'open') return { error: [409, 'Only an open table can change status.'] };
+    s.status = status; return sessionView(s, req.user.id);
+  });
+  if (result.error) return fail(res, ...result.error);
+  res.json(result);
+}
+app.post('/api/sessions/:id/close', async (req, res, next) => { try { await hostTransition(req, res, 'closed'); } catch (error) { next(error); } });
+app.post('/api/sessions/:id/cancel', async (req, res, next) => { try { await hostTransition(req, res, 'cancelled'); } catch (error) { next(error); } });
+app.post('/api/sessions/:id/eatagain', async (req, res, next) => {
+  try {
+    const result = await transact(db => {
+      const s = db.sessions.find(x => x.id === req.params.id);
+      if (!s || !s.memberIds?.includes(req.user.id)) return { error: [403, 'Only a participant can save these connections.'] };
+      db.connections ||= [];
+      const connections = s.memberIds.filter(memberId => memberId && memberId !== req.user.id);
+      for (const studentId of connections) if (!db.connections.some(c => c.ownerId === req.user.id && c.studentId === studentId)) db.connections.push({ ownerId: req.user.id, studentId, name: s.members[s.memberIds.indexOf(studentId)] });
+      return { connections: db.connections.filter(c => c.ownerId === req.user.id).map(c => c.name) };
+    });
+    if (result.error) return fail(res, ...result.error);
+    res.json(result);
+  } catch (error) { next(error); }
+});
+app.get('/api/connections', async (req, res, next) => { try { res.json(await inspectDb(db => db.connections.filter(c => c.ownerId === req.user.id).map(c => c.name))); } catch (error) { next(error); } });
+app.get('/api/sessions/:id/participants', async (req, res, next) => {
+  try {
+    const s = await inspectDb(db => mergeSessions(db).find(x => x.id === req.params.id));
+    if (!s) return fail(res, 404, 'Session not found.');
+    if (![...(s.memberIds || []), ...(s.waitlistIds || [])].includes(req.user.id) && s.hostId !== req.user.id) return fail(res, 403, 'Only table participants can view the participant list.');
+    res.json({ participants: s.members, count: s.members.length, capacity: s.capacity, waitlist: s.waitlist || [] });
+  } catch (error) { next(error); }
+});
+app.post('/api/sessions/:id/reserve', async (req, res, next) => {
+  try {
+    const s = await inspectDb(db => mergeSessions(db).find(x => x.id === req.params.id));
+    if (!s) return fail(res, 404, 'Session not found.');
+    if (s.hostId !== req.user.id) return fail(res, 403, 'Only the host can request a reservation.');
+    res.status(201).json({ ...(await reservationService.reserve(s)), simulated: true, message: 'Demo reservation only; no restaurant booking was placed.' });
+  } catch (error) { next(error); }
+});
+
+app.use('/api', (req, res) => fail(res, 404, 'API route not found.'));
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err instanceof SyntaxError && 'body' in err) return fail(res, 400, 'Request body must be valid JSON.');
+  console.error('Request failed:', err.message);
+  res.status(500).json({ error: 'Something went wrong. Please try again.' });
+});
+app.listen(port, () => console.log(`CampusBite API listening on http://localhost:${port}`));

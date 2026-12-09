@@ -1,0 +1,127 @@
+# CampusBite
+
+A responsive campus food community prototype built with React, Vite, Express and local JSON persistence. BatchBite demonstrates simulated surplus meal group pricing; Food Buddy demonstrates student meetups at public restaurants. All inventory, student verification, checkout and reservations are demonstration data. There is no Swiggy MCP integration in Phase 1.
+
+## Requirements
+
+- Node.js 20 or newer and npm
+- VS Code (optional)
+
+## Run locally
+
+From the project root in a VS Code terminal:
+
+```powershell
+npm install
+npm --prefix server install
+npm --prefix client install
+npm run dev
+```
+
+Open the Vite URL printed in the terminal (normally `http://localhost:5173`). The Express API runs at `http://localhost:4000`. For a production frontend build, run `npm run build`; to run only the API, use `npm --prefix server start`.
+
+The API writes state to `server/data/db.json`. To reset saved demo state, stop the server and restore that file to `{ "students": [], "groups": [], "orders": [], "sessions": [] }`.
+
+## Demo accounts
+
+Create an account in the app using an email and a password of at least 10 characters. Passwords are stored as scrypt hashes and API access uses an expiring bearer session. This is account authentication only: the app does not verify email addresses, college enrollment, or student identity. Profile preferences are saved to the local JSON store.
+
+## Hackathon demos
+
+### BatchBite
+
+BatchBite supports two independent paths: **Order Individually** creates a single-student order at the listed surplus price, while **Start a Group** creates an invite-code group for the same meal. Individual orders do not require group membership.
+
+To demonstrate an individual order, select a meal, choose a quantity, review the calculated total and confirm. The order gets an ID and is saved under My Orders.
+
+To demonstrate a shared group order:
+
+1. Select **Start a Group**, enter a name and your quantity. The created group shows an invite code and a copyable link.
+2. Open the link in a second browser/profile signed into a different account, or enter the code from BatchBite / My Groups. The join screen shows the meal, organizer, current members, and price before joining.
+3. Select the second student’s quantity and join. Prices update as the total reaches each tier. For biryani: 1–4 meals ₹120, 5–9 ₹100, 10–19 ₹85 and 20+ ₹70 per meal. These prices are sample data.
+4. The organiser finalises the group. That closes membership and locks each member’s personal amount.
+5. Each student pays their own share from their account using **Pay My Share**. The payment dashboard shows paid and pending amounts. The group becomes Confirmed only after every member pays.
+
+To check API validation and all four biryani tiers, run `npm --prefix server test`.
+
+### Food Buddy
+
+1. Open Food Buddy and browse or filter open public restaurant tables.
+2. Join a table to see the participant count update. Rejoining is prevented; leave is available from Your Tables.
+3. Use **Start a table** to create an open session with a cuisine, budget, time and capacity.
+4. Tables and connections persist in the API. Reservation simulation is available through the API only; no restaurant booking is placed.
+
+### Smart Meal Matching
+
+Open **Smart Meals** while signed in to rank currently available meals by budget, food preference, cuisine, dietary preference and recommendation goal. Scores are explainable and use the existing CampusBite offer catalog, availability, discounts and saved favorites; no paid AI service or trained model is used. Cuisine and nutrition labels are not currently present in the catalog, so the interface identifies those preferences as unverified rather than guessing.
+
+## API
+
+Base URL: `http://localhost:4000/api`. JSON request/response bodies. Apart from health and registration/login, requests require `Authorization: Bearer <session-token>`. Errors use `{ "error": "..." }`.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/health` | Demo API health |
+| POST | `/auth/register`, `/students/register` | Create a demo account (`name,email,password,college?`) |
+| POST | `/auth/login`, `/students/login` | Sign in (`email,password`) |
+| GET | `/auth/me` | Read current account |
+| POST | `/auth/logout` | Revoke current session |
+| GET | `/offers` | Demonstration surplus offers and price tiers |
+| GET | `/restaurants`, `/menu` | Mock service adapter data |
+| GET/PUT | `/students/profile` | Read or save profile preferences |
+| GET/POST | `/groups` | List groups / create group (`offerId,name,student,quantity`) |
+| GET | `/groups/:id` | Group details |
+| POST | `/groups/:id/join` | Join with `{student,quantity}` |
+| POST | `/groups/:id/leave` | Leave with `{student}` |
+| PATCH | `/groups/:id/quantity` | Update member quantity (`student,quantity`) |
+| GET | `/groups/:id/price` | Current quantity, price, total and next tier |
+| POST | `/groups/:id/confirm` | Compatibility alias that finalizes a group; each member then pays through the BatchBite payment flow |
+| GET | `/orders`, `/orders/:id` | Order history / details |
+| PATCH | `/orders/:id/status` | Simulate an allowed order status change |
+| GET/POST | `/sessions` | Browse / create public dining sessions |
+| POST | `/sessions/:id/join`, `/sessions/:id/leave` | Join or leave with `{student}` |
+| GET | `/sessions/:id/participants` | Session participant list |
+| POST | `/sessions/:id/reserve` | Simulated reservation confirmation |
+| GET | `/recommendations?budget=150&preference=Veg` | Transparent rule-based meal suggestions |
+| POST | `/smart-meals/recommend` | Rank available meals for the signed-in student's preferences |
+| GET | `/favorites` | Read the current account's saved offers |
+| POST/DELETE | `/favorites/:offerId` | Save or remove an offer |
+| GET | `/connections` | Read saved Food Buddy connections |
+
+BatchBite uses its own routes under `/api/batchbite` so the existing prototype APIs remain available:
+
+`POST /orders/individual` and `POST /groups` require a unique `Idempotency-Key` header. A retry with the same key and same request returns the original result; reusing a key for different input is rejected.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/batchbite/offers` | Demo meals, individual prices, stock and group tiers |
+| POST | `/api/batchbite/orders/individual` | Create a simulated individual order (`offerId,student,quantity`) |
+| GET | `/api/batchbite/orders?student=NAME` | Student’s individual orders and paid group shares |
+| GET | `/api/batchbite/groups?student=NAME` | Groups the student belongs to |
+| POST | `/api/batchbite/groups` | Create an open group (`offerId,name,student,quantity`) |
+| GET | `/api/batchbite/groups/invite/:code` | Look up a group by its invite code |
+| GET | `/api/batchbite/groups/:id` | Group, member, tier and payment dashboard data |
+| POST | `/api/batchbite/groups/:id/join` | Join an open group (`student,quantity`) |
+| PATCH | `/api/batchbite/groups/:id/quantity` | Update a member quantity before finalisation |
+| POST | `/api/batchbite/groups/:id/leave` | Leave an open group (`student`); organiser leave cancels it |
+| POST | `/api/batchbite/groups/:id/finalise` | Organiser closes group and locks member amounts (`student`) |
+| POST | `/api/batchbite/groups/:id/pay` | Pay only the named member’s own share (`student`) |
+| POST | `/api/batchbite/groups/:id/cancel` | Organiser cancels an open group (`student`) |
+
+## BatchBite tests
+
+From the project root, run:
+
+```powershell
+npm --prefix server test
+```
+
+The integration tests start an isolated API process with a temporary JSON store and cover account/profile access, favorites, recommendations, stock races, individual ordering, group tiers/finalization/payments/cancellation, Food Buddy membership and waitlist promotion, reservations, and authorization.
+
+## Architecture and Phase 2
+
+The React app calls the Node REST API; it does not call MCP. JSON updates are serialized and written through a temporary file followed by an atomic rename. `server/services/MockServices.js` defines `RestaurantService`, `MenuService`, `FoodOrderService` and `ReservationService` adapters. These remain mock implementations: no MCP endpoint, credentials, live inventory or external booking is configured here.
+
+## Environment
+
+Copy `server/.env.example` to `server/.env` to configure the API port and allowed client origins. Set `VITE_API_URL` in the client environment if the API is hosted somewhere other than `http://localhost:4000/api`. The application has no external service credentials.

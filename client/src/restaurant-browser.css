@@ -36,5 +36,22 @@
 .restaurant-dish-action{display:flex;align-items:center;gap:10px}
 .restaurant-loading{margin:16px 0;color:#777b86;font-size:12px}
 .restaurant-browser-error{margin:12px 0;padding:10px 12px;border:1px solid #f2c8c0;border-radius:8px;background:#fff5f3;color:#994738;font-size:11px}
+.swiggy-address-selector{margin:0 0 20px;padding:15px;border:1px solid #ececf0;border-radius:12px;background:#fff}
+.swiggy-address-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:12px}
+.swiggy-address-heading h3{margin:5px 0;color:#282c3f;font-size:15px}
+.swiggy-address-heading p{margin:0;color:#777b86;font-size:11px;line-height:1.5}
+.swiggy-address-list{display:grid;gap:8px}
+.swiggy-address-option{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:12px;padding:10px 12px;border:1px solid #efeff2;border-radius:8px}
+.swiggy-address-option>span{display:flex;align-items:center;gap:8px;min-width:0;color:#3d4050;font-size:12px}
+.swiggy-address-option>span svg{flex:none;color:#fc8019}
+.swiggy-address-option small{color:#777b86;font-size:10px}
+.swiggy-address-option button,.swiggy-address-selected button{border:0;background:transparent;color:#e56b12;font-size:11px;font-weight:700;cursor:pointer}
+.swiggy-address-option button:disabled,.swiggy-address-selected button:disabled{color:#777b86;cursor:default}
+.swiggy-address-selected{display:flex;align-items:center;gap:9px;margin:0 0 10px;padding:10px 12px;border-radius:8px;background:#f3fbf5;color:#2f7040}
+.swiggy-address-selected>span{display:grid;gap:3px;flex:1;font-size:11px}
+.swiggy-address-selected svg{flex:none}
+.swiggy-address-error,.swiggy-address-empty{margin:10px 0;color:#994738;font-size:11px;line-height:1.5}
+.swiggy-address-empty{color:#777b86}
 @media(max-width:760px){.restaurant-browser{padding:18px}.restaurant-card-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:560px){.restaurant-browser-searches,.restaurant-card-grid{grid-template-columns:1fr}.restaurant-browser .section-heading h2{font-size:19px}.restaurant-browser-card>img{height:170px}}
+@media(max-width:560px){.swiggy-address-option{grid-template-columns:minmax(0,1fr) auto}.swiggy-address-option small{grid-column:1}.swiggy-address-option button{grid-column:2;grid-row:1 / span 2}}

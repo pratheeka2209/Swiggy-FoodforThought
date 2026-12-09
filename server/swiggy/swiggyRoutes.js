@@ -3,7 +3,7 @@ import express from 'express';
 import { MockMcpTransport } from './MockMcpTransport.js';
 import { SwiggyMcpClient } from './mcpClient.js';
 
-export function createSwiggyRouter({ config, logger, oauthService }) {
+export function createSwiggyRouter({ config, logger, oauthService, foodDiscovery }) {
   const router = express.Router();
   const clients = new Map();
 
@@ -34,6 +34,85 @@ export function createSwiggyRouter({ config, logger, oauthService }) {
           ? 'Delegated OAuth configured; live MCP access is limited to enabled operations'
           : 'Live MCP transport blocked until delegated OAuth is configured'
     });
+  });
+
+  function addressFailure(res, error, correlationId) {
+    const status = Number.isInteger(error?.status) ? error.status : 502;
+    if (status >= 500) {
+      logger?.warn('swiggy_address_request_failed', {
+        correlationId,
+        mode: config.mode,
+        status,
+        error: error?.code || error?.name || 'SwiggyAddressError'
+      });
+    }
+    return res.status(status).json({
+      error: status >= 500 ? 'Swiggy delivery addresses are unavailable right now.' : error.message,
+      ...(typeof error?.code === 'string' ? { code: error.code } : {})
+    });
+  }
+
+  router.get('/addresses', async (req, res) => {
+    const correlationId = crypto.randomUUID();
+    const page = req.query.page === undefined ? 1 : Number(req.query.page);
+    const pageSize = req.query.pageSize === undefined ? 10 : Number(req.query.pageSize);
+    if (!Number.isSafeInteger(page) || page < 1 ||
+        !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 10) {
+      return res.status(400).json({ error: 'page must be positive and pageSize must be between 1 and 10.' });
+    }
+    try {
+      const addresses = await foodDiscovery.getAddresses(req.user.id, { page, pageSize });
+      const selectedAddress = await foodDiscovery.getSelectedAddress(req.user.id);
+      res.setHeader('x-correlation-id', correlationId);
+      res.json({
+        provider: 'swiggy',
+        mode: config.mode,
+        illustrative: config.mode === 'mock',
+        ...addresses,
+        selectedAddress
+      });
+    } catch (error) {
+      res.setHeader('x-correlation-id', correlationId);
+      addressFailure(res, error, correlationId);
+    }
+  });
+
+  router.put('/addresses/selected', async (req, res) => {
+    const correlationId = crypto.randomUUID();
+    if (!req.body || typeof req.body !== 'object' ||
+        Object.keys(req.body).some(key => key !== 'addressId')) {
+      return res.status(400).json({ error: 'Provide only the addressId to select.' });
+    }
+    try {
+      const selectedAddress = await foodDiscovery.selectAddress(req.user.id, req.body.addressId);
+      res.setHeader('x-correlation-id', correlationId);
+      res.json({
+        provider: 'swiggy',
+        mode: config.mode,
+        illustrative: config.mode === 'mock',
+        selectedAddress
+      });
+    } catch (error) {
+      res.setHeader('x-correlation-id', correlationId);
+      addressFailure(res, error, correlationId);
+    }
+  });
+
+  router.delete('/addresses/selected', async (req, res) => {
+    const correlationId = crypto.randomUUID();
+    try {
+      await foodDiscovery.clearSelectedAddress(req.user.id);
+      res.setHeader('x-correlation-id', correlationId);
+      res.json({
+        provider: 'swiggy',
+        mode: config.mode,
+        illustrative: config.mode === 'mock',
+        selectedAddress: null
+      });
+    } catch (error) {
+      res.setHeader('x-correlation-id', correlationId);
+      addressFailure(res, error, correlationId);
+    }
   });
 
   router.get('/tools', async (req, res, next) => {

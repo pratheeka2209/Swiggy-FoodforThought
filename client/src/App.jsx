@@ -353,7 +353,7 @@ export default function App(){
         </main>
       )}
       {(page==='BatchBite'||page==='My Groups'||page==='My Orders')&&(
-        <BatchBite page={page} api={API+'/batchbite'} swiggyOrdersApi={API+'/swiggy/orders'} profile={profile} token={authToken} notify={notify} navigate={go} favorites={favorites} onFavorite={toggleFavorite} initialQuery={query} initialOfferId={launchOffer} initialOfferMode={launchOfferMode} onInitialOfferConsumed={()=>setLaunchOffer('')}/>
+        <BatchBite page={page} api={API+'/batchbite'} swiggyOrdersApi={API+'/swiggy/orders'} swiggyAddressesApi={API+'/swiggy/addresses'} profile={profile} token={authToken} notify={notify} navigate={go} favorites={favorites} onFavorite={toggleFavorite} initialQuery={query} initialOfferId={launchOffer} initialOfferMode={launchOfferMode} onInitialOfferConsumed={()=>setLaunchOffer('')}/>
       )}
 
       {/* ── SWIGGY-STYLE FOOTER ── */}

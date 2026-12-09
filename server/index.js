@@ -34,7 +34,9 @@ const swiggyOAuthService = new SwiggyOAuthService({
 const foodDiscovery = new SwiggyFoodDiscovery({
   config: swiggyConfig,
   logger: swiggyLogger,
-  oauthService: swiggyOAuthService
+  oauthService: swiggyOAuthService,
+  inspectDb,
+  transact
 });
 const restaurantService = new RestaurantService(foodDiscovery);
 const menuService = new MenuService(foodDiscovery);
@@ -182,7 +184,8 @@ app.use('/api/swiggy/orders', auth, createSwiggyFoodOrdersRouter({
 app.use('/api/swiggy', auth, createSwiggyRouter({
   config: swiggyConfig,
   logger: swiggyLogger,
-  oauthService: swiggyOAuthService
+  oauthService: swiggyOAuthService,
+  foodDiscovery
 }));
 app.use('/api', auth);
 

@@ -117,6 +117,22 @@ const officialLocationSchema = {
 
 export const mockFoodTools = [
   {
+    name: 'get_addresses',
+    description: 'List illustrative mock delivery addresses. These are not real Swiggy addresses.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        page: { type: 'number', minimum: 1 },
+        pageSize: { type: 'number', minimum: 1, maximum: 10 },
+        explicitAddressId: { type: 'string' },
+        selectedAddressId: { type: 'string' },
+        latitude: { type: 'number' },
+        longitude: { type: 'number' }
+      },
+      additionalProperties: false
+    }
+  },
+  {
     name: 'search_restaurants',
     description: 'Search for restaurants for food delivery. Mock data is illustrative and not live Swiggy availability.',
     inputSchema: {
@@ -802,7 +818,57 @@ function runGetFoodDeliveryStatus(args, transport) {
   };
 }
 
+function runGetAddresses(args = {}, transport = {}) {
+  const prefix = transport.mockAddressPrefix || 'mock-address';
+  const addresses = transport.mockAddresses || [
+    {
+      id: `${prefix}-home`,
+      addressLine: '12 Sample Street, North Campus, Bengaluru',
+      phoneNumber: '0000000000',
+      addressCategory: 'Home',
+      addressTag: 'Sample home'
+    },
+    {
+      id: `${prefix}-hostel`,
+      addressLine: 'Room 204, Example Hostel, North Campus, Bengaluru',
+      phoneNumber: '0000000000',
+      addressCategory: 'Other',
+      addressTag: 'Sample hostel'
+    }
+  ];
+  const page = Number.isSafeInteger(Number(args.page)) && Number(args.page) > 0
+    ? Number(args.page)
+    : 1;
+  const pageSize = Number.isSafeInteger(Number(args.pageSize)) && Number(args.pageSize) > 0
+    ? Math.min(Number(args.pageSize), 10)
+    : 10;
+  const totalPages = Math.ceil(addresses.length / pageSize);
+  const pageAddresses = addresses.slice((page - 1) * pageSize, page * pageSize);
+  const candidateAddressIds = pageAddresses.map(address => address.id);
+  return {
+    success: true,
+    data: {
+      addresses: pageAddresses,
+      pagination: {
+        page,
+        pageSize,
+        total: addresses.length,
+        totalPages,
+        hasMore: page < totalPages
+      },
+      resolution: {
+        ...(candidateAddressIds[0] ? { defaultAddressId: candidateAddressIds[0] } : {}),
+        resolutionSource: addresses.length ? 'ranked_saved_address' : 'no_saved_address',
+        needsUserClarification: addresses.length > 1,
+        candidateAddressIds
+      }
+    },
+    message: 'Illustrative mock addresses only; these are not real Swiggy addresses.'
+  };
+}
+
 export function runMockFoodTool(name, args = {}, transport = {}) {
+  if (name === 'get_addresses') return runGetAddresses(args, transport);
   if (name === 'search_restaurants') return runRestaurantSearch(args);
   if (name === 'get_restaurant_menu') return runRestaurantMenu(args);
   if (name === 'search_menu') return runDishSearch(args);

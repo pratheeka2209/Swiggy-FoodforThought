@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Clock3, MapPin, PackageCheck, RefreshCw, ShoppingBag } from 'lucide-react';
+import SwiggyAddressSelector from './SwiggyAddressSelector.jsx';
 import './swiggy-orders.css';
 
 function showValue(value) {
@@ -33,11 +34,17 @@ function errorText(error) {
   if (error.code === 'SWIGGY_ACCOUNT_EXPIRED') {
     return 'The linked Swiggy session has expired. Reconnect the Swiggy account before viewing its orders.';
   }
+  if (error.code === 'SWIGGY_OAUTH_REAUTH_REQUIRED') {
+    return 'The linked Swiggy session needs to be reconnected before viewing orders.';
+  }
+  if (error.code === 'SWIGGY_ADDRESS_SELECTION_REQUIRED') {
+    return 'Select a Swiggy delivery address above before loading order history.';
+  }
   if (error.status === 401) return 'Your CampusBite session has expired. Sign in again.';
   return error.message;
 }
 
-export default function SwiggyOrders({ api, token }) {
+export default function SwiggyOrders({ api, addressApi, token }) {
   const [history, setHistory] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -162,6 +169,12 @@ export default function SwiggyOrders({ api, token }) {
           <RefreshCw size={14} /> {refreshing ? 'Refreshing…' : 'Refresh'}
         </button>
       </div>
+
+      <SwiggyAddressSelector
+        api={addressApi}
+        token={token}
+        onSelectionChange={() => loadOrders(true)}
+      />
 
       {history?.illustrative && (
         <p className="swiggy-orders-mock-notice" role="note">

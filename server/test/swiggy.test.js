@@ -1,7 +1,7 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
@@ -86,6 +86,7 @@ test('mock MCP transport discovers tools at runtime', async () => {
   assert.ok(Array.isArray(catalogue.tools));
   assert.ok(catalogue.tools.every(tool => typeof tool.name === 'string'));
   const expectedTools = [
+    'get_addresses',
     'search_restaurants',
     'get_restaurant_menu',
     'search_menu',
@@ -99,6 +100,7 @@ test('mock MCP transport discovers tools at runtime', async () => {
   for (const name of expectedTools) {
     assert.ok(catalogue.tools.some(tool => tool.name === name));
   }
+  assert.equal(catalogue.tools.find(tool => tool.name === 'get_addresses').inputSchema.properties.pageSize.maximum, 10);
   assert.ok(catalogue.tools.find(tool => tool.name === 'search_restaurants').inputSchema.required.includes('query'));
   assert.ok(catalogue.tools.find(tool => tool.name === 'get_restaurant_menu').inputSchema.required.includes('restaurantId'));
   assert.ok(catalogue.tools.find(tool => tool.name === 'search_menu').inputSchema.required.includes('query'));
@@ -127,6 +129,135 @@ test('mock MCP tools/call only uses a tool from the runtime catalogue', async ()
     error => error.status === 404
   );
   await client.disconnect();
+});
+
+test('mock address retrieval supports empty lists and requires runtime-advertised get_addresses', async () => {
+  const emptyDiscovery = new SwiggyFoodDiscovery({
+    config: getSwiggyConfig({ SWIGGY_MCP_MODE: 'mock' }),
+    transportFactory: () => new MockMcpTransport({ addresses: [] }),
+    logger: createSwiggyLogger()
+  });
+  const empty = await emptyDiscovery.getAddresses('student-empty');
+  assert.deepEqual(empty.addresses, []);
+  assert.deepEqual(empty.pagination, {
+    page: 1,
+    pageSize: 10,
+    total: 0,
+    totalPages: 0,
+    hasMore: false
+  });
+  await emptyDiscovery.getClient('student-empty').disconnect();
+
+  const noAddressTool = new SwiggyFoodDiscovery({
+    config: getSwiggyConfig({ SWIGGY_MCP_MODE: 'mock' }),
+    transportFactory: () => new MockMcpTransport({
+      tools: mockFoodTools.filter(tool => tool.name !== 'get_addresses')
+    }),
+    logger: createSwiggyLogger()
+  });
+  await assert.rejects(
+    noAddressTool.getAddresses('student-without-address-tool'),
+    error => error.status === 501 && error.code === 'SWIGGY_ADDRESS_TOOL_UNAVAILABLE'
+  );
+  await noAddressTool.getClient('student-without-address-tool').disconnect();
+});
+
+test('Swiggy addresses use the selected student-owned address for live read-only tools', async () => {
+  const config = getSwiggyConfig({
+    SWIGGY_MCP_MODE: 'live',
+    SWIGGY_OAUTH_ENABLED: 'true',
+    SWIGGY_OAUTH_APPROVED: 'true',
+    SWIGGY_OAUTH_REDIRECT_URI: 'https://campusbite.example/api/swiggy/oauth/callback',
+    SWIGGY_TOKEN_ENCRYPTION_KEY: crypto.randomBytes(32).toString('base64')
+  });
+  const address = {
+    id: 'owned-address-a',
+    addressLine: 'Room 12, Sample Hostel, North Campus',
+    phoneNumber: '0000000000',
+    addressCategory: 'Home'
+  };
+  const db = {
+    swiggyAddressSelections: [{ studentId: 'student-a', addressId: address.id }]
+  };
+  const calls = [];
+  const discovery = new SwiggyFoodDiscovery({
+    config,
+    inspectDb: callback => callback(db),
+    transact: callback => callback(db),
+    oauthService: {
+      getAccessToken: async studentId => `token-for-${studentId}`
+    },
+    liveTransportFactory: (_studentId, _url, options) => {
+      const transport = new MockMcpTransport({ addresses: [address] });
+      const send = transport.send.bind(transport);
+      transport.send = async message => {
+        if (message.method === 'tools/call') {
+          calls.push({
+            name: message.params?.name,
+            arguments: message.params?.arguments
+          });
+        }
+        await send(message);
+      };
+      assert.match(options.requestInit.headers.Authorization, /^Bearer token-for-/);
+      return transport;
+    },
+    logger: createSwiggyLogger()
+  });
+
+  await discovery.searchRestaurants('student-a', {
+    query: 'biryani',
+    addressId: 'another-students-address',
+    latitude: 1,
+    longitude: 2
+  });
+  await discovery.getRestaurantMenu('student-a', 'mock-rest-spice');
+  await discovery.searchDishes('student-a', { query: 'biryani' });
+  await discovery.getFoodOrders('student-a');
+  const restaurantCall = calls.find(call => call.name === 'search_restaurants');
+  const menuCall = calls.find(call => call.name === 'get_restaurant_menu');
+  const dishCall = calls.find(call => call.name === 'search_menu');
+  const ordersCall = calls.find(call => call.name === 'get_food_orders');
+  assert.equal(restaurantCall.arguments.addressId, address.id);
+  assert.equal('latitude' in restaurantCall.arguments, false);
+  assert.equal('longitude' in restaurantCall.arguments, false);
+  assert.equal(menuCall.arguments.addressId, address.id);
+  assert.equal(dishCall.arguments.addressId, address.id);
+  assert.equal(ordersCall.arguments.addressId, address.id);
+  await discovery.getClient('student-a').disconnect();
+});
+
+test('live address retrieval fails closed for missing or revoked OAuth credentials', async () => {
+  const config = getSwiggyConfig({
+    SWIGGY_MCP_MODE: 'live',
+    SWIGGY_OAUTH_ENABLED: 'true',
+    SWIGGY_OAUTH_APPROVED: 'true',
+    SWIGGY_OAUTH_REDIRECT_URI: 'https://campusbite.example/api/swiggy/oauth/callback',
+    SWIGGY_TOKEN_ENCRYPTION_KEY: crypto.randomBytes(32).toString('base64')
+  });
+  for (const authError of [
+    Object.assign(new Error('No Swiggy account is connected.'), {
+      status: 404,
+      code: 'SWIGGY_NOT_CONNECTED'
+    }),
+    Object.assign(new Error('Reconnect the Swiggy account.'), {
+      status: 401,
+      code: 'SWIGGY_OAUTH_REAUTH_REQUIRED'
+    })
+  ]) {
+    const discovery = new SwiggyFoodDiscovery({
+      config,
+      oauthService: {
+        getAccessToken: async () => { throw authError; }
+      },
+      logger: createSwiggyLogger()
+    });
+    await assert.rejects(
+      discovery.getAddresses('student-without-valid-connection'),
+      error => error.code === authError.code && error.status === authError.status
+    );
+    await discovery.getClient('student-without-valid-connection').disconnect();
+  }
 });
 
 test('live MCP transport sends the authenticated student token and retries MCP auth once', async () => {
@@ -316,29 +447,45 @@ test('food discovery binds MCP authentication to the requesting student', async 
     SWIGGY_TOKEN_ENCRYPTION_KEY: crypto.randomBytes(32).toString('base64')
   });
   const students = [];
-  const authorizationHeaders = [];
+  const authContexts = [];
+  const db = {
+    swiggyAddressSelections: [
+      { studentId: 'student-a', addressId: 'address-student-a' },
+      { studentId: 'student-b', addressId: 'address-student-b' }
+    ]
+  };
   const discovery = new SwiggyFoodDiscovery({
     config,
+    inspectDb: callback => callback(db),
+    transact: callback => callback(db),
     oauthService: {
       getAccessToken: async studentId => {
         students.push(studentId);
         return `access-for-${studentId}`;
       }
     },
-    liveTransportFactory: (_url, options) => {
-      authorizationHeaders.push(options.requestInit.headers.Authorization);
-      return new MockMcpTransport();
+    liveTransportFactory: (studentId, _url, options) => {
+      authContexts.push({
+        studentId,
+        authorization: options.requestInit.headers.Authorization
+      });
+      return new MockMcpTransport({
+        addresses: [{
+          id: `address-${studentId}`,
+          addressLine: 'Student-owned test address'
+        }]
+      });
     },
     logger: createSwiggyLogger()
   });
 
   await discovery.searchRestaurants('student-a', { query: 'biryani' });
   await discovery.searchRestaurants('student-b', { query: 'biryani' });
-  assert.deepEqual(students, ['student-a', 'student-b']);
-  assert.deepEqual(authorizationHeaders, [
-    'Bearer access-for-student-a',
-    'Bearer access-for-student-b'
-  ]);
+  assert.deepEqual([...new Set(students)], ['student-a', 'student-b']);
+  assert.ok(authContexts.length >= 2);
+  assert.ok(authContexts.every(context =>
+    context.authorization === `Bearer access-for-${context.studentId}`
+  ));
   await assert.rejects(
     discovery.updateFoodCart('student-a', { restaurantId: 'restaurant-a', cartItems: [] }),
     error => error.status === 503 && error.code === 'SWIGGY_LIVE_OPERATION_NOT_ENABLED'
@@ -500,6 +647,110 @@ test('Swiggy status and runtime tool routes require CampusBite auth', async () =
   const callBody = await call.json();
   assert.equal(callBody.success, true);
   assert.ok(Array.isArray(callBody.data.restaurants));
+});
+
+test('Swiggy address routes are authenticated, paginated, private, and store only selection references', async () => {
+  const unauthenticated = await fetch(`${base}/swiggy/addresses`);
+  assert.equal(unauthenticated.status, 401);
+
+  const listResponse = await fetch(`${base}/swiggy/addresses`, {
+    headers: { authorization: `Bearer ${userToken}` }
+  });
+  assert.equal(listResponse.status, 200);
+  const list = await listResponse.json();
+  assert.equal(list.provider, 'swiggy');
+  assert.equal(list.mode, 'mock');
+  assert.equal(list.illustrative, true);
+  assert.equal(list.addresses.length, 2);
+  assert.ok(list.addresses.every(address => typeof address.id === 'string'));
+  assert.ok(list.addresses.every(address => typeof address.addressLine === 'string'));
+  assert.equal('phoneNumber' in list.addresses[0], false);
+  assert.equal(list.selectedAddress, null);
+
+  const firstAddressPage = await fetch(`${base}/swiggy/addresses?page=1&pageSize=1`, {
+    headers: { authorization: `Bearer ${userToken}` }
+  });
+  const firstAddressPageBody = await firstAddressPage.json();
+  assert.equal(firstAddressPageBody.addresses.length, 1);
+  assert.equal(firstAddressPageBody.pagination.hasMore, true);
+  const secondAddressPage = await fetch(`${base}/swiggy/addresses?page=2&pageSize=1`, {
+    headers: { authorization: `Bearer ${userToken}` }
+  });
+  const secondAddressPageBody = await secondAddressPage.json();
+  assert.equal(secondAddressPageBody.addresses.length, 1);
+  assert.notEqual(firstAddressPageBody.addresses[0].id, secondAddressPageBody.addresses[0].id);
+
+  const invalidPageSize = await fetch(`${base}/swiggy/addresses?pageSize=11`, {
+    headers: { authorization: `Bearer ${userToken}` }
+  });
+  assert.equal(invalidPageSize.status, 400);
+
+  const invalidSelection = await fetch(`${base}/swiggy/addresses/selected`, {
+    method: 'PUT',
+    headers: {
+      authorization: `Bearer ${userToken}`,
+      'content-type': 'application/json'
+    },
+    body: JSON.stringify({ addressId: 'not-owned', studentId: 'someone-else' })
+  });
+  assert.equal(invalidSelection.status, 400);
+
+  const selectedResponse = await fetch(`${base}/swiggy/addresses/selected`, {
+    method: 'PUT',
+    headers: {
+      authorization: `Bearer ${userToken}`,
+      'content-type': 'application/json'
+    },
+    body: JSON.stringify({ addressId: list.addresses[0].id })
+  });
+  assert.equal(selectedResponse.status, 200);
+  const selected = await selectedResponse.json();
+  assert.equal(selected.selectedAddress.id, list.addresses[0].id);
+  assert.equal('phoneNumber' in selected.selectedAddress, false);
+  const storedDatabase = JSON.parse(await readFile(dbFile, 'utf8'));
+  const storedSelection = storedDatabase.swiggyAddressSelections.find(
+    selection => selection.addressId === list.addresses[0].id
+  );
+  assert.deepEqual(Object.keys(storedSelection).sort(), ['addressId', 'studentId']);
+
+  const registered = await fetch(`${base}/auth/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Another Swiggy Student',
+      email: 'address-student-test@example.edu',
+      password: 'correct horse battery staple'
+    })
+  });
+  assert.equal(registered.status, 201);
+  const secondStudentToken = (await registered.json()).token;
+
+  const secondStudentAddresses = await fetch(`${base}/swiggy/addresses`, {
+    headers: { authorization: `Bearer ${secondStudentToken}` }
+  });
+  const secondStudentList = await secondStudentAddresses.json();
+  assert.ok(secondStudentList.addresses.every(address =>
+    !list.addresses.some(firstStudentAddress => firstStudentAddress.id === address.id)
+  ));
+  assert.equal(secondStudentList.selectedAddress, null);
+
+  const crossStudentSelection = await fetch(`${base}/swiggy/addresses/selected`, {
+    method: 'PUT',
+    headers: {
+      authorization: `Bearer ${secondStudentToken}`,
+      'content-type': 'application/json'
+    },
+    body: JSON.stringify({ addressId: list.addresses[0].id })
+  });
+  assert.equal(crossStudentSelection.status, 404);
+  assert.equal((await crossStudentSelection.json()).code, 'SWIGGY_ADDRESS_NOT_FOUND');
+
+  const cleared = await fetch(`${base}/swiggy/addresses/selected`, {
+    method: 'DELETE',
+    headers: { authorization: `Bearer ${userToken}` }
+  });
+  assert.equal(cleared.status, 200);
+  assert.equal((await cleared.json()).selectedAddress, null);
 });
 
 test('Swiggy mock orders keep history, details and tracking scoped to the signed-in student', async () => {
@@ -682,7 +933,7 @@ test('Swiggy order history reports empty and unadvertised-tool states without fa
   assert.equal(deliveryStatusCalls, 0);
 });
 
-test('Swiggy order access handles missing and expired account links before MCP calls', async () => {
+test('Swiggy order access checks the student link and delegates token refresh to the OAuth service', async () => {
   let mcpCalled = false;
   const foodDiscovery = {
     getFoodOrders: async () => {
@@ -703,23 +954,32 @@ test('Swiggy order access handles missing and expired account links before MCP c
 
   await withFoodOrdersRouter({
     config: { mode: 'live' },
-    foodDiscovery,
+    foodDiscovery: {
+      getFoodOrders: async () => {
+        mcpCalled = true;
+        return { available: true, data: { orders: [] } };
+      }
+    },
     oauthService: { getStatus: async () => ({ connected: true, expiresAt: 0 }) }
   }, async localBase => {
     const response = await fetch(localBase);
-    assert.equal(response.status, 409);
-    assert.equal((await response.json()).code, 'SWIGGY_ACCOUNT_EXPIRED');
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).orders, []);
   });
-  assert.equal(mcpCalled, false);
+  assert.equal(mcpCalled, true);
 
   await withFoodOrdersRouter({
     config: { mode: 'live' },
-    foodDiscovery,
+    foodDiscovery: {
+      getFoodOrders: async () => ({
+        available: true,
+        data: { orders: [] }
+      })
+    },
     oauthService: { getStatus: async () => ({ connected: true, expiresAt: Date.now() + 60000 }) }
   }, async localBase => {
     const response = await fetch(localBase);
-    assert.equal(response.status, 503);
-    assert.equal((await response.json()).code, 'SWIGGY_LIVE_ORDER_ACCESS_DISABLED');
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).orders, []);
   });
-  assert.equal(mcpCalled, false);
 });

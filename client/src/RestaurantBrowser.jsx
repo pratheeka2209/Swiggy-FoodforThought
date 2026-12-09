@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, ArrowRight, Clock3, MapPin, Search, Star } from 'lucide-react';
+import SwiggyAddressSelector from './SwiggyAddressSelector.jsx';
 
 export default function RestaurantBrowser({ api, token }) {
   const [restaurants, setRestaurants] = useState([]);
@@ -13,7 +14,12 @@ export default function RestaurantBrowser({ api, token }) {
   const [menuLoading, setMenuLoading] = useState(false);
   const [dishLoading, setDishLoading] = useState(false);
   const [error, setError] = useState('');
-  const [dataMode, setDataMode] = useState('mock');
+  const [dataMode, setDataMode] = useState(null);
+  const [addressContext, setAddressContext] = useState({
+    ready: false,
+    mode: null,
+    selectedId: ''
+  });
 
   async function request(path) {
     const response = await fetch(`${api}${path}`, {
@@ -94,8 +100,11 @@ export default function RestaurantBrowser({ api, token }) {
   }
 
   useEffect(() => {
-    searchRestaurants();
-  }, [api, token]);
+    if (!addressContext.ready) return;
+    if (addressContext.mode === 'mock' || addressContext.selectedId) {
+      searchRestaurants();
+    }
+  }, [api, token, addressContext.ready, addressContext.mode, addressContext.selectedId]);
 
   return (
     <section className="restaurant-browser section-block" aria-labelledby="restaurant-browser-title">
@@ -105,6 +114,16 @@ export default function RestaurantBrowser({ api, token }) {
           <h2 id="restaurant-browser-title">Browse restaurants and menus.</h2>
         </div>
       </div>
+
+      <SwiggyAddressSelector
+        api={`${api}/swiggy/addresses`}
+        token={token}
+        onReady={(mode, selectedAddress) => setAddressContext({
+          ready: Boolean(mode),
+          mode,
+          selectedId: selectedAddress?.id || ''
+        })}
+      />
 
       {dataMode === 'mock' && (
         <p className="restaurant-demo-notice" role="note">

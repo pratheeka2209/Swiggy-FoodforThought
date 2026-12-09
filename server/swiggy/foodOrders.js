@@ -156,14 +156,6 @@ export function createSwiggyFoodOrdersRouter({ config, foodDiscovery, oauthServi
     if (!connection.connected) {
       throw orderError('No Swiggy account is linked to this CampusBite student.', 409, 'SWIGGY_ACCOUNT_NOT_CONNECTED');
     }
-    if (Number.isFinite(connection.expiresAt) && connection.expiresAt <= Date.now()) {
-      throw orderError('The linked Swiggy session has expired. Reconnect the Swiggy account.', 409, 'SWIGGY_ACCOUNT_EXPIRED');
-    }
-    throw orderError(
-      'Live Swiggy order access is disabled until per-student MCP token and address wiring is approved.',
-      503,
-      'SWIGGY_LIVE_ORDER_ACCESS_DISABLED'
-    );
   }
 
   async function loadHistory(studentId, options = {}) {

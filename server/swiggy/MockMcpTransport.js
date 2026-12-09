@@ -2,12 +2,17 @@ import crypto from 'node:crypto';
 import { mockFoodTools, runMockFoodTool } from './mockFoodData.js';
 
 export class MockMcpTransport {
-  constructor({ tools } = {}) {
+  constructor({ tools, studentId, addresses } = {}) {
     this.tools = tools || mockFoodTools;
     this.sessionId = 'mock-swiggy-session';
     this.cartId = `mock-cart-${crypto.randomUUID()}`;
     this.mockOrderIdBase = 7000000000000 + crypto.randomInt(0, 1000000000000);
     this.foodCart = null;
+    this.mockAddressPrefix = `mock-address-${crypto.createHash('sha256')
+      .update(String(studentId || 'mock-student'))
+      .digest('hex')
+      .slice(0, 10)}`;
+    this.mockAddresses = addresses;
   }
 
   async start() {}

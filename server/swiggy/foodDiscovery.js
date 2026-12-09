@@ -1,5 +1,5 @@
 import { MockMcpTransport } from './MockMcpTransport.js';
-import { SwiggyMcpClient } from './mcpClient.js';
+import { isLiveReadOnlyTool, SwiggyMcpClient } from './mcpClient.js';
 
 const MOCK_ADDRESS_ID = 'mock-campus-address';
 const ADDRESS_PAGE_SIZE = 10;
@@ -149,17 +149,7 @@ export class SwiggyFoodDiscovery {
         { status: 503, code: 'SWIGGY_OAUTH_UNAVAILABLE' }
       );
     }
-    if (this.config.mode === 'live' &&
-        ![
-          'get_addresses',
-          'search_restaurants',
-          'get_restaurant_menu',
-          'search_menu',
-          'get_food_orders',
-          'get_food_order_details',
-          'track_food_order',
-          'get_food_delivery_status'
-        ].includes(name)) {
+    if (this.config.mode === 'live' && !isLiveReadOnlyTool(name)) {
       throw Object.assign(
         new Error('This Swiggy operation is not enabled for live access in this phase.'),
         { status: 503, code: 'SWIGGY_LIVE_OPERATION_NOT_ENABLED' }

@@ -4,10 +4,22 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 
 const MCP_NAME = 'campusbite';
 const MCP_VERSION = '1.0.0';
+const MAX_RATE_LIMIT_WAIT_MS = 5000;
+const LIVE_READ_ONLY_TOOL_NAMES = new Set([
+  'get_addresses',
+  'search_restaurants',
+  'get_restaurant_menu',
+  'search_menu',
+  'get_food_orders',
+  'get_food_order_details',
+  'track_food_order',
+  'get_food_delivery_status'
+]);
 const SAFE_CLIENT_ERROR_CODES = new Set([
   'MCP_TOOL_ERROR',
   'SWIGGY_MCP_AUTHENTICATION_FAILED',
   'SWIGGY_MCP_ENDPOINT_INVALID',
+  'SWIGGY_MCP_RATE_LIMITED',
   'SWIGGY_MCP_REQUEST_FAILED',
   'SWIGGY_NOT_CONNECTED',
   'SWIGGY_OAUTH_FAILED',
@@ -22,6 +34,62 @@ const SAFE_CLIENT_ERROR_CODES = new Set([
   'SWIGGY_OAUTH_TOKEN_UNAVAILABLE',
   'SWIGGY_TOKEN_STORAGE_INVALID'
 ]);
+
+export function isLiveReadOnlyTool(name) {
+  return LIVE_READ_ONLY_TOOL_NAMES.has(name);
+}
+
+function retryAfterMilliseconds(value, now) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const retryAfter = value.trim();
+  if (/^\d+$/.test(retryAfter)) {
+    const seconds = Number(retryAfter);
+    return Number.isSafeInteger(seconds) ? seconds * 1000 : null;
+  }
+
+  const isHttpDate = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(retryAfter);
+  if (!isHttpDate) return null;
+  const timestamp = Date.parse(retryAfter);
+  if (!Number.isFinite(timestamp) || new Date(timestamp).toUTCString() !== retryAfter) return null;
+  return Math.max(0, timestamp - now);
+}
+
+function isSafeRetryRequest(init) {
+  const method = String(init?.method || 'GET').toUpperCase();
+  if (method === 'GET') return true;
+  if (method !== 'POST' || typeof init?.body !== 'string') return false;
+
+  let message;
+  try {
+    message = JSON.parse(init.body);
+  } catch {
+    return false;
+  }
+  const messages = Array.isArray(message) ? message : [message];
+  return messages.length > 0 && messages.every(item =>
+    item?.method === 'initialize' ||
+    item?.method === 'tools/list' ||
+    (item?.method === 'tools/call' && isLiveReadOnlyTool(item?.params?.name))
+  );
+}
+
+export function createRateLimitAwareFetch({
+  fetchImpl = fetch,
+  sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
+  now = Date.now
+} = {}) {
+  return async (input, init) => {
+    const response = await fetchImpl(input, init);
+    if (response.status !== 429 || !isSafeRetryRequest(init)) return response;
+
+    const delay = retryAfterMilliseconds(response.headers.get('Retry-After'), now());
+    if (delay === null || delay > MAX_RATE_LIMIT_WAIT_MS) return response;
+
+    await response.body?.cancel();
+    await sleep(delay);
+    return fetchImpl(input, init);
+  };
+}
 
 function isAuthenticationError(error) {
   const codes = [
@@ -60,11 +128,22 @@ function safeMcpRequestError() {
   });
 }
 
+function safeMcpRateLimitError() {
+  return Object.assign(new Error('Swiggy MCP rate limit reached. Retry later.'), {
+    status: 429,
+    code: 'SWIGGY_MCP_RATE_LIMITED'
+  });
+}
+
 function isSafeClientError(error) {
   return SAFE_CLIENT_ERROR_CODES.has(error?.code);
 }
 
 function sanitizeMcpError(error) {
+  if ([error?.status, error?.code, error?.cause?.status, error?.cause?.code]
+    .some(status => Number(status) === 429)) {
+    return safeMcpRateLimitError();
+  }
   if (error instanceof McpToolUnavailableError || isSafeClientError(error)) return error;
   return safeMcpRequestError();
 }
@@ -86,7 +165,10 @@ export class SwiggyMcpClient {
     transportFactory,
     liveTransportFactory,
     logger,
-    maxArgumentsBytes = 32 * 1024
+    maxArgumentsBytes = 32 * 1024,
+    fetchImpl,
+    sleep,
+    now
   } = {}) {
     if (!['mock', 'live'].includes(mode)) throw new Error('Unsupported Swiggy MCP mode.');
     this.mode = mode;
@@ -96,6 +178,7 @@ export class SwiggyMcpClient {
     this.liveTransportFactory = liveTransportFactory;
     this.logger = logger;
     this.maxArgumentsBytes = maxArgumentsBytes;
+    this.liveFetch = createRateLimitAwareFetch({ fetchImpl, sleep, now });
     this.client = this.createClient();
     this.toolCache = null;
     this.connected = false;
@@ -159,6 +242,7 @@ export class SwiggyMcpClient {
     const token = accessToken || await this.getAccessToken();
     this.accessTokenFingerprint = crypto.createHash('sha256').update(token).digest('hex');
     const options = {
+      fetch: this.liveFetch,
       requestInit: {
         headers: {
           Authorization: `Bearer ${token}`,

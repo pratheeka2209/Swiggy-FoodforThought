@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import express from 'express';
 import { MockMcpTransport } from '../swiggy/MockMcpTransport.js';
-import { SwiggyMcpClient } from '../swiggy/mcpClient.js';
+import { createRateLimitAwareFetch, SwiggyMcpClient } from '../swiggy/mcpClient.js';
 import { SwiggyFoodDiscovery } from '../swiggy/foodDiscovery.js';
 import { createSwiggyFoodOrdersRouter } from '../swiggy/foodOrders.js';
 import { mockFoodTools } from '../swiggy/mockFoodData.js';
@@ -260,6 +260,55 @@ test('live address retrieval fails closed for missing or revoked OAuth credentia
   }
 });
 
+test('live read-only discovery fails closed without a selected address or a supported address schema', async () => {
+  const config = getSwiggyConfig({
+    SWIGGY_MCP_MODE: 'live',
+    SWIGGY_OAUTH_ENABLED: 'true',
+    SWIGGY_OAUTH_APPROVED: 'true',
+    SWIGGY_OAUTH_REDIRECT_URI: 'https://campusbite.example/api/swiggy/oauth/callback',
+    SWIGGY_TOKEN_ENCRYPTION_KEY: crypto.randomBytes(32).toString('base64')
+  });
+  const missingSelection = new SwiggyFoodDiscovery({
+    config,
+    inspectDb: callback => callback({ swiggyAddressSelections: [] }),
+    oauthService: { getAccessToken: async () => 'test-only-access-token' },
+    liveTransportFactory: () => new MockMcpTransport(),
+    logger: createSwiggyLogger()
+  });
+  await assert.rejects(
+    missingSelection.searchRestaurants('student-without-selected-address', { query: 'biryani' }),
+    error => error.status === 409 && error.code === 'SWIGGY_ADDRESS_SELECTION_REQUIRED'
+  );
+  await missingSelection.getClient('student-without-selected-address').disconnect();
+
+  const unsupportedTools = mockFoodTools.map(tool => tool.name === 'search_restaurants'
+    ? {
+        ...tool,
+        inputSchema: {
+          type: 'object',
+          required: ['query', 'latitude', 'longitude'],
+          properties: {
+            query: { type: 'string' },
+            latitude: { type: 'number' },
+            longitude: { type: 'number' }
+          }
+        }
+      }
+    : tool
+  );
+  const unsupportedSchema = new SwiggyFoodDiscovery({
+    config,
+    oauthService: { getAccessToken: async () => 'test-only-access-token' },
+    liveTransportFactory: () => new MockMcpTransport({ tools: unsupportedTools }),
+    logger: createSwiggyLogger()
+  });
+  await assert.rejects(
+    unsupportedSchema.searchRestaurants('student-with-unsupported-schema', { query: 'biryani' }),
+    error => error.status === 503 && error.code === 'SWIGGY_ADDRESS_LOCATION_UNSUPPORTED'
+  );
+  await unsupportedSchema.getClient('student-with-unsupported-schema').disconnect();
+});
+
 test('live MCP transport sends the authenticated student token and retries MCP auth once', async () => {
   const authorizationHeaders = [];
   const logEntries = [];
@@ -349,6 +398,245 @@ test('live MCP HTTP 401 refreshes the student token before retrying', async () =
     'Bearer expired-student-token',
     'Bearer refreshed-student-token'
   ]);
+  await client.disconnect();
+});
+
+test('live MCP HTTP 429 honors delay-seconds and HTTP-date Retry-After values', async () => {
+  const now = Date.parse('2025-01-01T00:00:00.000Z');
+  const readOnlyRequest = {
+    method: 'POST',
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'search_restaurants', arguments: { query: 'biryani' } }
+    })
+  };
+
+  for (const { retryAfter, expectedDelay } of [
+    { retryAfter: '2', expectedDelay: 2000 },
+    { retryAfter: new Date(now + 4000).toUTCString(), expectedDelay: 4000 }
+  ]) {
+    const waits = [];
+    let attempts = 0;
+    const rateLimitedFetch = createRateLimitAwareFetch({
+      fetchImpl: async () => {
+        attempts++;
+        return attempts === 1
+          ? new Response('rate limited', { status: 429, headers: { 'Retry-After': retryAfter } })
+          : new Response('ok', { status: 200 });
+      },
+      sleep: async milliseconds => { waits.push(milliseconds); },
+      now: () => now
+    });
+
+    const response = await rateLimitedFetch('https://mcp.swiggy.com/food', readOnlyRequest);
+    assert.equal(response.status, 200);
+    assert.equal(attempts, 2);
+    assert.deepEqual(waits, [expectedDelay]);
+  }
+});
+
+test('live MCP HTTP 429 does not retry missing or invalid Retry-After values', async () => {
+  const invalidHeaders = [undefined, '', 'not-a-date', '1.5', '-1'];
+  for (const retryAfter of invalidHeaders) {
+    let attempts = 0;
+    const rateLimitedFetch = createRateLimitAwareFetch({
+      fetchImpl: async () => {
+        attempts++;
+        return new Response('rate limited', {
+          status: 429,
+          headers: retryAfter === undefined ? {} : { 'Retry-After': retryAfter }
+        });
+      },
+      sleep: async () => assert.fail('invalid Retry-After must not sleep')
+    });
+
+    const response = await rateLimitedFetch('https://mcp.swiggy.com/food', {
+      method: 'POST',
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    });
+    assert.equal(response.status, 429);
+    assert.equal(attempts, 1);
+  }
+});
+
+test('live MCP HTTP 429 refuses waits beyond the safe maximum and exhausts after one retry', async () => {
+  const request = {
+    method: 'POST',
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+  };
+  let longWaitAttempts = 0;
+  const longWaitFetch = createRateLimitAwareFetch({
+    fetchImpl: async () => {
+      longWaitAttempts++;
+      return new Response('rate limited', {
+        status: 429,
+        headers: { 'Retry-After': '6' }
+      });
+    },
+    sleep: async () => assert.fail('wait longer than the safe maximum must not sleep')
+  });
+  assert.equal((await longWaitFetch('https://mcp.swiggy.com/food', request)).status, 429);
+  assert.equal(longWaitAttempts, 1);
+
+  let exhaustedAttempts = 0;
+  const exhaustedWaits = [];
+  const exhaustedFetch = createRateLimitAwareFetch({
+    fetchImpl: async () => {
+      exhaustedAttempts++;
+      return new Response('rate limited', {
+        status: 429,
+        headers: { 'Retry-After': '1' }
+      });
+    },
+    sleep: async milliseconds => { exhaustedWaits.push(milliseconds); }
+  });
+  assert.equal((await exhaustedFetch('https://mcp.swiggy.com/food', request)).status, 429);
+  assert.equal(exhaustedAttempts, 2);
+  assert.deepEqual(exhaustedWaits, [1000]);
+});
+
+test('live MCP rate-limit retry skips non-retryable HTTP errors and transaction tools', async () => {
+  const requestFor = name => ({
+    method: 'POST',
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: {} }
+    })
+  });
+  for (const { status, toolName } of [
+    { status: 503, toolName: 'search_restaurants' },
+    { status: 429, toolName: 'update_food_cart' },
+    { status: 429, toolName: 'place_food_order' }
+  ]) {
+    let attempts = 0;
+    const rateLimitedFetch = createRateLimitAwareFetch({
+      fetchImpl: async () => {
+        attempts++;
+        return new Response('upstream response', {
+          status,
+          headers: status === 429 ? { 'Retry-After': '0' } : {}
+        });
+      },
+      sleep: async () => assert.fail('request must not be retried')
+    });
+    const response = await rateLimitedFetch(
+      'https://mcp.swiggy.com/food',
+      requestFor(toolName)
+    );
+    assert.equal(response.status, status);
+    assert.equal(attempts, 1);
+  }
+});
+
+test('Streamable HTTP transport retries a read-only tool after a bounded 429 delay', async () => {
+  const requests = [];
+  const waits = [];
+  let toolCallAttempts = 0;
+  const client = new SwiggyMcpClient({
+    mode: 'live',
+    liveUrl: 'https://mcp.swiggy.com/food',
+    accessTokenProvider: async () => 'student-scoped-test-token',
+    fetchImpl: async (_url, init) => {
+      if (init.method === 'GET') return new Response(null, { status: 405 });
+      if (init.method === 'DELETE') return new Response(null, { status: 405 });
+      const request = JSON.parse(init.body);
+      requests.push(request.method);
+      if (request.method === 'initialize') {
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: request.id,
+          result: {
+            protocolVersion: '2025-11-25',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'test-mcp', version: '1.0.0' }
+          }
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (request.method === 'notifications/initialized') {
+        return new Response(null, { status: 202 });
+      }
+      if (request.method === 'tools/list') {
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: request.id,
+          result: {
+            tools: [{
+              name: 'search_restaurants',
+              inputSchema: {
+                type: 'object',
+                required: ['query'],
+                properties: { query: { type: 'string' } }
+              }
+            }]
+          }
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (request.method === 'tools/call') {
+        toolCallAttempts++;
+        if (toolCallAttempts === 1) {
+          return new Response('rate limited', {
+            status: 429,
+            headers: { 'Retry-After': '1' }
+          });
+        }
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: request.id,
+          result: {
+            content: [{ type: 'text', text: 'ok' }],
+            structuredContent: { success: true, data: { restaurants: [] } }
+          }
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      assert.fail(`Unexpected MCP method ${request.method}`);
+    },
+    sleep: async milliseconds => { waits.push(milliseconds); }
+  });
+
+  const result = await client.callTool({
+    name: 'search_restaurants',
+    arguments: { query: 'biryani' }
+  });
+  assert.deepEqual(result.restaurants, []);
+  assert.equal(toolCallAttempts, 2);
+  assert.deepEqual(waits, [1000]);
+  assert.equal(requests.filter(method => method === 'tools/list').length, 1);
+  await client.disconnect();
+});
+
+test('rate-limit errors are sanitized when surfaced through the MCP client', async () => {
+  const logEntries = [];
+  const client = new SwiggyMcpClient({
+    mode: 'live',
+    liveUrl: 'https://mcp.swiggy.com/food',
+    accessTokenProvider: async () => 'private-token',
+    liveTransportFactory: () => {
+      const transport = new MockMcpTransport();
+      const send = transport.send.bind(transport);
+      transport.send = async message => {
+        if (message.method === 'tools/list') {
+          throw Object.assign(new Error('429 private-token response body'), { status: 429 });
+        }
+        await send(message);
+      };
+      return transport;
+    },
+    logger: {
+      info: (event, fields) => logEntries.push({ event, fields }),
+      warn: (event, fields) => logEntries.push({ event, fields })
+    }
+  });
+  await assert.rejects(
+    client.callTool({ name: 'search_restaurants', arguments: { query: 'biryani' } }),
+    error => error.status === 429 &&
+      error.code === 'SWIGGY_MCP_RATE_LIMITED' &&
+      error.message === 'Swiggy MCP rate limit reached. Retry later.'
+  );
+  assert.equal(JSON.stringify(logEntries).includes('private-token'), false);
   await client.disconnect();
 });
 

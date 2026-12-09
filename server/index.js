@@ -7,6 +7,14 @@ import { inspectDb, transact } from './store.js';
 import { RestaurantService, MenuService, ReservationService } from './services/MockServices.js';
 import batchbiteRouter from './batchbite.js';
 import { createSmartMealRouter } from './smartMealRoutes.js';
+import { getSwiggyConfig } from './swiggy/config.js';
+import { createSwiggyLogger } from './swiggy/logger.js';
+import {
+  createSwiggyOAuthCallbackRouter,
+  createSwiggyOAuthRouter,
+  createSwiggyRouter
+} from './swiggy/swiggyRoutes.js';
+import { SwiggyOAuthService } from './swiggy/oauthService.js';
 
 const app = express();
 const port = Number(process.env.PORT) || 4000;
@@ -14,6 +22,14 @@ const scrypt = promisify(crypto.scrypt);
 const restaurantService = new RestaurantService();
 const menuService = new MenuService();
 const reservationService = new ReservationService();
+const swiggyConfig = getSwiggyConfig();
+const swiggyLogger = createSwiggyLogger();
+const swiggyOAuthService = new SwiggyOAuthService({
+  config: swiggyConfig,
+  inspectDb,
+  transact,
+  logger: swiggyLogger
+});
 const DAY = 24 * 60 * 60 * 1000;
 const allowedOrigins = new Set((process.env.CORS_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173').split(',').map(value => value.trim()).filter(Boolean));
 
@@ -127,6 +143,16 @@ app.get('/api/auth/me', auth, async (req, res, next) => {
 });
 app.use('/api/batchbite', auth, batchbiteRouter);
 app.use('/api/smart-meals', auth, createSmartMealRouter({ getAvailableMeals: offerAvailability }));
+app.use('/api/swiggy/oauth/callback', createSwiggyOAuthCallbackRouter({
+  oauthService: swiggyOAuthService,
+  logger: swiggyLogger
+}));
+app.use('/api/swiggy/oauth', auth, createSwiggyOAuthRouter({
+  config: swiggyConfig,
+  logger: swiggyLogger,
+  oauthService: swiggyOAuthService
+}));
+app.use('/api/swiggy', auth, createSwiggyRouter({ config: swiggyConfig, logger: swiggyLogger }));
 app.use('/api', auth);
 
 app.get('/api/offers', async (req, res, next) => { try { res.json(await offerAvailability()); } catch (error) { next(error); } });

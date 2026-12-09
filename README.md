@@ -1,6 +1,6 @@
 # CampusBite
 
-A responsive campus food community prototype built with React, Vite, Express and local JSON persistence. BatchBite demonstrates simulated surplus meal group pricing; Food Buddy demonstrates student meetups at public restaurants. All inventory, student verification, checkout and reservations are demonstration data. There is no Swiggy MCP integration in Phase 1.
+A responsive campus food community prototype built with React, Vite, Express and local JSON persistence. BatchBite demonstrates simulated surplus meal group pricing; Food Buddy demonstrates student meetups at public restaurants. All inventory, student verification, checkout and reservations are demonstration data. Phase 1 adds a disabled-by-default backend foundation and delegated Swiggy account-linking endpoints; no Swiggy commerce calls or real order placement are enabled.
 
 ## Requirements
 
@@ -87,6 +87,14 @@ Base URL: `http://localhost:4000/api`. JSON request/response bodies. Apart from 
 | GET | `/favorites` | Read the current account's saved offers |
 | POST/DELETE | `/favorites/:offerId` | Save or remove an offer |
 | GET | `/connections` | Read saved Food Buddy connections |
+| GET | `/swiggy/status` | Read mock/live MCP foundation status |
+| GET | `/swiggy/tools` | Discover tools currently advertised by the configured MCP transport |
+| POST | `/swiggy/tools/call` | Call an advertised tool in mock mode; live tool calls remain disabled |
+| GET | `/swiggy/oauth/status` | Read only the signed-in student's Swiggy connection state |
+| POST | `/swiggy/oauth/connect` | Start delegated OAuth and return an authorization URL (no token) |
+| GET | `/swiggy/oauth/callback` | Complete the one-time PKCE callback; no CampusBite bearer header is used |
+| POST | `/swiggy/oauth/refresh` | Refresh the signed-in student's encrypted, rotating token pair |
+| DELETE | `/swiggy/oauth/disconnect` | Revoke remotely when possible and remove the local connection |
 
 BatchBite uses its own routes under `/api/batchbite` so the existing prototype APIs remain available:
 
@@ -120,8 +128,8 @@ The integration tests start an isolated API process with a temporary JSON store 
 
 ## Architecture and Phase 2
 
-The React app calls the Node REST API; it does not call MCP. JSON updates are serialized and written through a temporary file followed by an atomic rename. `server/services/MockServices.js` defines `RestaurantService`, `MenuService`, `FoodOrderService` and `ReservationService` adapters. These remain mock implementations: no MCP endpoint, credentials, live inventory or external booking is configured here.
+The React app calls the Node REST API; it does not call MCP directly. JSON updates are serialized and written through a temporary file followed by an atomic rename. `server/services/MockServices.js` continues to provide the existing CampusBite demo adapters. The Phase 1 `server/swiggy/` foundation keeps mock MCP separate from delegated OAuth. Swiggy linking requires explicit live-mode configuration, Swiggy partner approval and exact redirect URI allowlisting. OAuth state is one-use and short-lived; access and rotating refresh tokens are encrypted with AES-256-GCM and associated with one CampusBite student. Tokens are never returned to the browser. Actual MCP commerce calls and ordering remain disabled.
 
 ## Environment
 
-Copy `server/.env.example` to `server/.env` to configure the API port and allowed client origins. Set `VITE_API_URL` in the client environment if the API is hosted somewhere other than `http://localhost:4000/api`. The application has no external service credentials.
+Copy `server/.env.example` to `server/.env` to configure the API port and allowed client origins. Set `VITE_API_URL` in the client environment if the API is hosted somewhere other than `http://localhost:4000/api`. `SWIGGY_MCP_MODE=mock` is the safe default and leaves account linking unavailable. To enable account linking, Swiggy must approve the delegated integration and allowlist the exact redirect URI; use HTTPS in deployed environments. Then set `SWIGGY_MCP_MODE=live`, `SWIGGY_OAUTH_ENABLED=true`, `SWIGGY_OAUTH_APPROVED=true`, and provide a dedicated base64-encoded 32-byte `SWIGGY_TOKEN_ENCRYPTION_KEY` through the server's secret manager. These flags do not grant Swiggy approval; they must only be set after approval is obtained. Never put access/refresh tokens in `.env`, the database in plaintext, the browser or client environment variables. Live MCP calls and ordering remain disabled.

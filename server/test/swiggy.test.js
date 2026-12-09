@@ -6,9 +6,12 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
+import express from 'express';
 import { MockMcpTransport } from '../swiggy/MockMcpTransport.js';
 import { SwiggyMcpClient } from '../swiggy/mcpClient.js';
 import { SwiggyFoodDiscovery } from '../swiggy/foodDiscovery.js';
+import { createSwiggyFoodOrdersRouter } from '../swiggy/foodOrders.js';
+import { mockFoodTools } from '../swiggy/mockFoodData.js';
 import { getSwiggyConfig } from '../swiggy/config.js';
 import { redactValue, createSwiggyLogger } from '../swiggy/logger.js';
 
@@ -81,17 +84,29 @@ test('mock MCP transport discovers tools at runtime', async () => {
   const catalogue = await client.listTools();
   assert.ok(Array.isArray(catalogue.tools));
   assert.ok(catalogue.tools.every(tool => typeof tool.name === 'string'));
-  for (const name of ['search_restaurants', 'get_restaurant_menu', 'search_menu', 'update_food_cart', 'get_food_cart']) {
+  const expectedTools = [
+    'search_restaurants',
+    'get_restaurant_menu',
+    'search_menu',
+    'update_food_cart',
+    'get_food_cart',
+    'get_food_orders',
+    'get_food_order_details',
+    'track_food_order',
+    'get_food_delivery_status'
+  ];
+  for (const name of expectedTools) {
     assert.ok(catalogue.tools.some(tool => tool.name === name));
   }
-  assert.ok(catalogue.tools.every(tool =>
-    ['search_restaurants', 'get_restaurant_menu', 'search_menu', 'update_food_cart', 'get_food_cart'].includes(tool.name)
-  ));
   assert.ok(catalogue.tools.find(tool => tool.name === 'search_restaurants').inputSchema.required.includes('query'));
   assert.ok(catalogue.tools.find(tool => tool.name === 'get_restaurant_menu').inputSchema.required.includes('restaurantId'));
   assert.ok(catalogue.tools.find(tool => tool.name === 'search_menu').inputSchema.required.includes('query'));
   assert.ok(catalogue.tools.find(tool => tool.name === 'update_food_cart').inputSchema.required.includes('cartItems'));
   assert.ok(catalogue.tools.find(tool => tool.name === 'get_food_cart').inputSchema.required.includes('addressId'));
+  assert.ok(catalogue.tools.find(tool => tool.name === 'get_food_orders').inputSchema.required.includes('addressId'));
+  assert.ok(catalogue.tools.find(tool => tool.name === 'get_food_order_details').inputSchema.required.includes('orderId'));
+  assert.ok(catalogue.tools.find(tool => tool.name === 'track_food_order').inputSchema.properties.orderId);
+  assert.ok(catalogue.tools.find(tool => tool.name === 'get_food_delivery_status').inputSchema.required.includes('orderId'));
   await client.disconnect();
 });
 
@@ -135,6 +150,19 @@ test('restaurant discovery fails closed when configured for live mode', async ()
     discovery.searchRestaurants('student-id', { query: 'biryani' }),
     error => error.status === 503 && error.code === 'SWIGGY_LIVE_TRANSPORT_NOT_CONNECTED'
   );
+});
+
+test('Swiggy order adapter skips order tools absent from runtime tools/list', async () => {
+  const discovery = new SwiggyFoodDiscovery({
+    config: getSwiggyConfig({ SWIGGY_MCP_MODE: 'mock' }),
+    logger: createSwiggyLogger(),
+    transportFactory: () => new MockMcpTransport({
+      tools: mockFoodTools.filter(tool => tool.name !== 'get_food_orders')
+    })
+  });
+  const result = await discovery.getFoodOrders('student-without-order-tool');
+  assert.deepEqual(result, { available: false });
+  await discovery.getClient('student-without-order-tool').disconnect();
 });
 
 test('tool arguments are validated and size-bounded', async () => {
@@ -275,4 +303,226 @@ test('Swiggy status and runtime tool routes require CampusBite auth', async () =
   const callBody = await call.json();
   assert.equal(callBody.success, true);
   assert.ok(Array.isArray(callBody.data.restaurants));
+});
+
+test('Swiggy mock orders keep history, details and tracking scoped to the signed-in student', async () => {
+  const unauthenticated = await fetch(`${base}/swiggy/orders`);
+  assert.equal(unauthenticated.status, 401);
+
+  const historyResponse = await fetch(`${base}/swiggy/orders`, {
+    headers: { authorization: `Bearer ${userToken}` }
+  });
+  assert.equal(historyResponse.status, 200);
+  const history = await historyResponse.json();
+  assert.equal(history.provider, 'swiggy');
+  assert.equal(history.mode, 'mock');
+  assert.equal(history.illustrative, true);
+  assert.ok(history.statusMessage.includes('Illustrative mock'));
+  assert.equal(history.orders.length, 2);
+
+  const activeHistoryResponse = await fetch(
+    `${base}/swiggy/orders?activeOnly=true&orderCount=15`,
+    { headers: { authorization: `Bearer ${userToken}` } }
+  );
+  assert.equal(activeHistoryResponse.status, 200);
+  const activeHistory = await activeHistoryResponse.json();
+  assert.equal(activeHistory.orders.length, 1);
+  assert.equal(activeHistory.orders[0].isActiveOrder, true);
+  const invalidHistoryQuery = await fetch(`${base}/swiggy/orders?activeOnly=1`, {
+    headers: { authorization: `Bearer ${userToken}` }
+  });
+  assert.equal(invalidHistoryQuery.status, 400);
+
+  const active = history.orders.find(order => order.isActiveOrder);
+  const delivered = history.orders.find(order => !order.isActiveOrder);
+  assert.ok(active);
+  assert.ok(delivered);
+  assert.equal(active.orderStatus, 'On the way');
+  assert.equal(delivered.orderStatus, 'Delivered');
+  assert.equal(typeof active.orderId, 'string');
+
+  const detailResponse = await fetch(`${base}/swiggy/orders/${encodeURIComponent(active.orderId)}`, {
+    headers: { authorization: `Bearer ${userToken}` }
+  });
+  assert.equal(detailResponse.status, 200);
+  const detailBody = await detailResponse.json();
+  assert.equal(detailBody.order.orderId, active.orderId);
+  assert.equal(detailBody.order.restaurant.name, active.restaurantName);
+  assert.equal(detailBody.order.orderStatus, active.orderStatus);
+  assert.equal(detailBody.order.orderTotal, 408);
+  assert.equal(detailBody.order.items[0].name, 'Paneer Pulao Bowl');
+  assert.equal('delivery_address' in detailBody.order, false);
+  assert.equal('customer_id' in detailBody.order, false);
+  assert.equal('payment_method' in detailBody.order, false);
+
+  const trackingResponse = await fetch(
+    `${base}/swiggy/orders/${encodeURIComponent(active.orderId)}/tracking`,
+    { headers: { authorization: `Bearer ${userToken}` } }
+  );
+  assert.equal(trackingResponse.status, 200);
+  const tracking = await trackingResponse.json();
+  assert.equal(tracking.provider, 'swiggy');
+  assert.equal(tracking.illustrative, true);
+  assert.equal(tracking.tracking.orderId, active.orderId);
+  assert.equal(tracking.tracking.orderStatus, active.orderStatus);
+  assert.equal(tracking.deliveryStatus.orderId, active.orderId);
+  assert.equal(tracking.deliveryStatus.statusText, active.orderDeliveryStatus);
+
+  const inactiveTracking = await fetch(
+    `${base}/swiggy/orders/${encodeURIComponent(delivered.orderId)}/tracking`,
+    { headers: { authorization: `Bearer ${userToken}` } }
+  );
+  assert.equal(inactiveTracking.status, 409);
+
+  const secondStudent = await fetch(`${base}/auth/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Another Swiggy Test Student',
+      email: 'another-swiggy-test@example.edu',
+      password: 'correct horse battery staple'
+    })
+  });
+  assert.equal(secondStudent.status, 201);
+  const secondToken = (await secondStudent.json()).token;
+  const secondHistoryResponse = await fetch(`${base}/swiggy/orders`, {
+    headers: { authorization: `Bearer ${secondToken}` }
+  });
+  assert.equal(secondHistoryResponse.status, 200);
+  const secondHistory = await secondHistoryResponse.json();
+  assert.notEqual(secondHistory.orders[0].orderId, history.orders[0].orderId);
+
+  const privateDetails = await fetch(`${base}/swiggy/orders/${encodeURIComponent(active.orderId)}`, {
+    headers: { authorization: `Bearer ${secondToken}` }
+  });
+  assert.equal(privateDetails.status, 404);
+  const privateTracking = await fetch(
+    `${base}/swiggy/orders/${encodeURIComponent(active.orderId)}/tracking`,
+    { headers: { authorization: `Bearer ${secondToken}` } }
+  );
+  assert.equal(privateTracking.status, 404);
+});
+
+async function withFoodOrdersRouter({ config, foodDiscovery, oauthService }, callback) {
+  const app = express();
+  app.use((req, res, next) => {
+    req.user = { id: 'router-test-student' };
+    next();
+  });
+  app.use('/orders', createSwiggyFoodOrdersRouter({
+    config,
+    foodDiscovery,
+    oauthService,
+    logger: createSwiggyLogger()
+  }));
+  const localServer = await new Promise(resolve => {
+    const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
+  });
+  const localBase = `http://127.0.0.1:${localServer.address().port}/orders`;
+  try {
+    await callback(localBase);
+  } finally {
+    await new Promise((resolve, reject) => {
+      localServer.close(error => error ? reject(error) : resolve());
+    });
+  }
+}
+
+test('Swiggy order history reports empty and unadvertised-tool states without fallback data', async () => {
+  await withFoodOrdersRouter({
+    config: { mode: 'mock' },
+    foodDiscovery: {
+      getFoodOrders: async () => ({
+        available: true,
+        data: { orders: [], statusMessage: 'No orders returned by the mock tool.' }
+      })
+    }
+  }, async localBase => {
+    const empty = await fetch(localBase);
+    assert.equal(empty.status, 200);
+    const body = await empty.json();
+    assert.deepEqual(body.orders, []);
+    assert.equal(body.statusMessage, 'No orders returned by the mock tool.');
+  });
+
+  await withFoodOrdersRouter({
+    config: { mode: 'mock' },
+    foodDiscovery: {
+      getFoodOrders: async () => ({ available: false })
+    }
+  }, async localBase => {
+    const missingTool = await fetch(localBase);
+    assert.equal(missingTool.status, 501);
+    assert.equal((await missingTool.json()).code, 'SWIGGY_ORDER_TOOL_UNAVAILABLE');
+  });
+
+  let deliveryStatusCalls = 0;
+  await withFoodOrdersRouter({
+    config: { mode: 'mock' },
+    foodDiscovery: {
+      getFoodOrders: async () => ({
+        available: true,
+        data: { orders: [{ orderId: 'mock-active-order', isActiveOrder: true }] }
+      }),
+      trackFoodOrder: async () => ({
+        available: true,
+        data: {
+          orders: [{ orderId: 'mock-active-order', orderStatus: 'On the way' }]
+        }
+      }),
+      getFoodDeliveryStatus: async () => {
+        deliveryStatusCalls++;
+        return { available: true, data: { orderId: 'mock-active-order' } };
+      }
+    }
+  }, async localBase => {
+    const trackingOnly = await fetch(`${localBase}/mock-active-order/tracking?trackingOnly=true`);
+    assert.equal(trackingOnly.status, 200);
+    const body = await trackingOnly.json();
+    assert.equal(body.tracking.orderStatus, 'On the way');
+    assert.equal(body.deliveryStatus, undefined);
+  });
+  assert.equal(deliveryStatusCalls, 0);
+});
+
+test('Swiggy order access handles missing and expired account links before MCP calls', async () => {
+  let mcpCalled = false;
+  const foodDiscovery = {
+    getFoodOrders: async () => {
+      mcpCalled = true;
+      return { available: true, data: { orders: [] } };
+    }
+  };
+  await withFoodOrdersRouter({
+    config: { mode: 'live' },
+    foodDiscovery,
+    oauthService: { getStatus: async () => ({ connected: false }) }
+  }, async localBase => {
+    const response = await fetch(localBase);
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).code, 'SWIGGY_ACCOUNT_NOT_CONNECTED');
+  });
+  assert.equal(mcpCalled, false);
+
+  await withFoodOrdersRouter({
+    config: { mode: 'live' },
+    foodDiscovery,
+    oauthService: { getStatus: async () => ({ connected: true, expiresAt: 0 }) }
+  }, async localBase => {
+    const response = await fetch(localBase);
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).code, 'SWIGGY_ACCOUNT_EXPIRED');
+  });
+  assert.equal(mcpCalled, false);
+
+  await withFoodOrdersRouter({
+    config: { mode: 'live' },
+    foodDiscovery,
+    oauthService: { getStatus: async () => ({ connected: true, expiresAt: Date.now() + 60000 }) }
+  }, async localBase => {
+    const response = await fetch(localBase);
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).code, 'SWIGGY_LIVE_ORDER_ACCESS_DISABLED');
+  });
+  assert.equal(mcpCalled, false);
 });

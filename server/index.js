@@ -17,6 +17,7 @@ import {
 } from './swiggy/swiggyRoutes.js';
 import { SwiggyOAuthService } from './swiggy/oauthService.js';
 import { createSwiggyBatchbiteRouter } from './swiggy/batchbiteGroups.js';
+import { createSwiggyFoodOrdersRouter } from './swiggy/foodOrders.js';
 
 const app = express();
 const port = Number(process.env.PORT) || 4000;
@@ -167,6 +168,12 @@ app.use('/api/swiggy/oauth', auth, createSwiggyOAuthRouter({
   config: swiggyConfig,
   logger: swiggyLogger,
   oauthService: swiggyOAuthService
+}));
+app.use('/api/swiggy/orders', auth, createSwiggyFoodOrdersRouter({
+  config: swiggyConfig,
+  foodDiscovery,
+  oauthService: swiggyOAuthService,
+  logger: swiggyLogger
 }));
 app.use('/api/swiggy', auth, createSwiggyRouter({ config: swiggyConfig, logger: swiggyLogger }));
 app.use('/api', auth);

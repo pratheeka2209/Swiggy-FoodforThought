@@ -6,6 +6,7 @@ export class MockMcpTransport {
     this.tools = tools || mockFoodTools;
     this.sessionId = 'mock-swiggy-session';
     this.cartId = `mock-cart-${crypto.randomUUID()}`;
+    this.mockOrderIdBase = 7000000000000 + crypto.randomInt(0, 1000000000000);
     this.foodCart = null;
   }
 

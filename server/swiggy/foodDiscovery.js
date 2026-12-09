@@ -70,6 +70,54 @@ export class SwiggyFoodDiscovery {
     return this.getClient(studentId).callTool({ name, arguments: args });
   }
 
+  async callAdvertisedTool(studentId, name, args) {
+    this.assertMockMode();
+    const client = this.getClient(studentId);
+    const catalogue = await client.listTools({ forceRefresh: true });
+    if (!catalogue.tools.some(tool => tool.name === name)) {
+      return { available: false };
+    }
+    return {
+      available: true,
+      data: await client.callTool({ name, arguments: args })
+    };
+  }
+
+  async getFoodOrders(studentId, { activeOnly, orderCount } = {}) {
+    const result = await this.callAdvertisedTool(studentId, 'get_food_orders', {
+      addressId: MOCK_ADDRESS_ID,
+      ...(activeOnly === undefined ? {} : { activeOnly }),
+      ...(orderCount === undefined ? {} : { orderCount })
+    });
+    if (!result.available) return result;
+    if (!result.data || !Array.isArray(result.data.orders)) throw invalidToolResponse();
+    return result;
+  }
+
+  async getFoodOrderDetails(studentId, orderId) {
+    const result = await this.callAdvertisedTool(studentId, 'get_food_order_details', { orderId });
+    if (!result.available) return result;
+    if (!result.data?.order || typeof result.data.order !== 'object') throw invalidToolResponse();
+    return result;
+  }
+
+  async trackFoodOrder(studentId, orderId) {
+    const result = await this.callAdvertisedTool(studentId, 'track_food_order', { orderId });
+    if (!result.available) return result;
+    if (!result.data || !Array.isArray(result.data.orders)) throw invalidToolResponse();
+    return result;
+  }
+
+  async getFoodDeliveryStatus(studentId, orderId) {
+    const result = await this.callAdvertisedTool(studentId, 'get_food_delivery_status', { orderId });
+    if (!result.available) return result;
+    if (!result.data || typeof result.data !== 'object' ||
+        String(result.data.orderId) !== String(orderId)) {
+      throw invalidToolResponse();
+    }
+    return result;
+  }
+
   async searchRestaurants(studentId, options = {}) {
     const query = typeof options.query === 'string' && options.query.trim()
       ? options.query.trim()

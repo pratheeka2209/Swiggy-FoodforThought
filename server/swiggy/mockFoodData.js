@@ -235,6 +235,55 @@ export const mockFoodTools = [
       },
       additionalProperties: false
     }
+  },
+  {
+    name: 'get_food_orders',
+    description: 'Read illustrative mock Swiggy Food order history for this mock MCP session.',
+    inputSchema: {
+      type: 'object',
+      required: ['addressId'],
+      properties: {
+        addressId: { type: 'string' },
+        activeOnly: { type: 'boolean' },
+        orderCount: { type: 'number', maximum: 15 }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'get_food_order_details',
+    description: 'Read illustrative mock details for a Swiggy Food order in this mock MCP session.',
+    inputSchema: {
+      type: 'object',
+      required: ['orderId'],
+      properties: {
+        orderId: { type: 'string' }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'track_food_order',
+    description: 'Read illustrative mock tracking for Swiggy Food orders in this mock MCP session.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        orderId: { type: 'string' }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'get_food_delivery_status',
+    description: 'Read illustrative mock delivery status for a Swiggy Food order in this mock MCP session.',
+    inputSchema: {
+      type: 'object',
+      required: ['orderId'],
+      properties: {
+        orderId: { type: 'string' }
+      },
+      additionalProperties: false
+    }
   }
 ];
 
@@ -535,11 +584,233 @@ function runGetFoodCart(args, transport) {
   };
 }
 
+function mockOrdersFor(transport) {
+  const firstId = String((transport.mockOrderIdBase || 7000000000000) + 1);
+  const secondId = String((transport.mockOrderIdBase || 7000000000000) + 2);
+  const firstOrder = {
+    orderId: firstId,
+    restaurantId: 'mock-rest-spice',
+    restaurantName: 'Campus Spice Kitchen',
+    restaurantAreaName: 'North Campus',
+    orderTotal: '₹408.00',
+    orderStatus: 'On the way',
+    orderDeliveryStatus: 'On the way',
+    orderType: 'Delivery',
+    orderedItems: '2 × Paneer Pulao Bowl',
+    orderedTime: '2026-12-09T18:15:00+05:30',
+    isActiveOrder: true,
+    actions: []
+  };
+  const secondOrder = {
+    orderId: secondId,
+    restaurantId: 'mock-rest-banyan',
+    restaurantName: 'Banyan Bowl Kitchen',
+    restaurantAreaName: 'Library Road',
+    orderTotal: '₹278.00',
+    orderStatus: 'Delivered',
+    orderDeliveryStatus: 'Delivered',
+    orderType: 'Delivery',
+    orderedItems: '2 × Mini Idli Sambar',
+    orderedTime: '2026-12-08T20:20:00+05:30',
+    isActiveOrder: false,
+    actions: []
+  };
+  const details = new Map([
+    [firstId, {
+      order_id: Number(firstId),
+      delivery_address: {
+        id: 'mock-address',
+        name: 'Mock delivery address',
+        address_line1: 'Illustrative campus location',
+        address: 'Illustrative campus location, Mock City',
+        area: 'North Campus',
+        mobile: '',
+        city: 'Mock City',
+        lat: '0',
+        lng: '0'
+      },
+      order_items: [{
+        item_id: 'mock-item-paneer-rice',
+        name: 'Paneer Pulao Bowl',
+        is_veg: 'true',
+        quantity: '2',
+        total: '378.00',
+        subtotal: '378.00',
+        final_price: '189.00',
+        base_price: '189.00',
+        packing_charges: '0.00'
+      }],
+      charges: { item_total: '378.00', delivery_charge: '25.00', taxes_and_charges: '5.00' },
+      is_coupon_applied: false,
+      order_time: firstOrder.orderedTime,
+      confirmed_time: firstOrder.orderedTime,
+      customer_id: 'mock-customer',
+      order_status: firstOrder.orderStatus,
+      post_status: firstOrder.orderDeliveryStatus,
+      order_type: firstOrder.orderType,
+      restaurant_id: firstOrder.restaurantId,
+      restaurant_name: firstOrder.restaurantName,
+      restaurant_address: 'North Campus, Mock City',
+      restaurant_locality: 'North Campus',
+      restaurant_area_name: 'North Campus',
+      restaurant_cuisine: ['North Indian', 'Mughlai'],
+      payment_method: 'Mock payment method',
+      order_total: 408,
+      item_total: 378,
+      order_tax: 5,
+      order_discount: 0,
+      coupon_discount: 0,
+      order_delivery_charge: 25,
+      is_cancellable: false,
+      is_reorderable_order: false
+    }],
+    [secondId, {
+      order_id: Number(secondId),
+      delivery_address: {
+        id: 'mock-address',
+        name: 'Mock delivery address',
+        address_line1: 'Illustrative campus location',
+        address: 'Illustrative campus location, Mock City',
+        area: 'Library Road',
+        mobile: '',
+        city: 'Mock City',
+        lat: '0',
+        lng: '0'
+      },
+      order_items: [{
+        item_id: 'mock-item-mini-idli',
+        name: 'Mini Idli Sambar',
+        is_veg: 'true',
+        quantity: '2',
+        total: '258.00',
+        subtotal: '258.00',
+        final_price: '129.00',
+        base_price: '129.00',
+        packing_charges: '0.00'
+      }],
+      charges: { item_total: '258.00', delivery_charge: '15.00', taxes_and_charges: '5.00' },
+      is_coupon_applied: false,
+      order_time: secondOrder.orderedTime,
+      confirmed_time: secondOrder.orderedTime,
+      customer_id: 'mock-customer',
+      order_status: secondOrder.orderStatus,
+      post_status: secondOrder.orderDeliveryStatus,
+      order_type: secondOrder.orderType,
+      restaurant_id: secondOrder.restaurantId,
+      restaurant_name: secondOrder.restaurantName,
+      restaurant_address: 'Library Road, Mock City',
+      restaurant_locality: 'Library Road',
+      restaurant_area_name: 'Library Road',
+      restaurant_cuisine: ['South Indian', 'Vegetarian'],
+      payment_method: 'Mock payment method',
+      order_total: 278,
+      item_total: 258,
+      order_tax: 5,
+      order_discount: 0,
+      coupon_discount: 0,
+      order_delivery_charge: 15,
+      is_cancellable: false,
+      is_reorderable_order: false
+    }]
+  ]);
+  return { orders: [firstOrder, secondOrder], details };
+}
+
+function runGetFoodOrders(args, transport) {
+  if (typeof args.addressId !== 'string' || !args.addressId) return failure('addressId is required.');
+  if (args.activeOnly !== undefined && typeof args.activeOnly !== 'boolean') {
+    return failure('activeOnly must be a boolean.');
+  }
+  const count = args.orderCount === undefined ? 5 : Number(args.orderCount);
+  if (!Number.isSafeInteger(count) || count < 1 || count > 15) {
+    return failure('orderCount must be a whole number no greater than 15.');
+  }
+  const { orders } = mockOrdersFor(transport);
+  const selected = orders
+    .filter(order => !args.activeOnly || order.isActiveOrder)
+    .slice(0, count);
+  return {
+    success: true,
+    data: {
+      orders: selected,
+      statusMessage: selected.length
+        ? 'Illustrative mock order history; not real Swiggy account data.'
+        : 'No illustrative mock orders are available.'
+    },
+    message: 'Illustrative mock order history only; not real Swiggy order data.'
+  };
+}
+
+function runGetFoodOrderDetails(args, transport) {
+  if (typeof args.orderId !== 'string' || !args.orderId) return failure('orderId is required.');
+  const { details } = mockOrdersFor(transport);
+  const order = details.get(args.orderId);
+  if (!order) return failure('Order not found in this illustrative mock account.');
+  return {
+    success: true,
+    data: { order, statusMessage: 'Illustrative mock order details; not real Swiggy account data.' },
+    message: 'Illustrative mock order details only; not real Swiggy order data.'
+  };
+}
+
+function runTrackFoodOrder(args, transport) {
+  if (args.orderId !== undefined && (typeof args.orderId !== 'string' || !args.orderId)) {
+    return failure('orderId must be a non-empty string when provided.');
+  }
+  const { orders } = mockOrdersFor(transport);
+  const selected = orders.filter(order =>
+    order.isActiveOrder && (!args.orderId || order.orderId === args.orderId)
+  );
+  const tracking = selected.map(order => ({
+    orderId: order.orderId,
+    title: order.restaurantName,
+    subtitle: order.orderedItems,
+    etaText: 'Illustrative ETA: 15–20 minutes',
+    orderStatus: order.orderStatus,
+    progressPercentage: '75'
+  }));
+  return {
+    success: true,
+    data: {
+      orders: tracking,
+      statusMessage: 'Illustrative mock tracking; not real Swiggy delivery information.'
+    },
+    message: 'Illustrative mock tracking only; not real Swiggy delivery information.'
+  };
+}
+
+function runGetFoodDeliveryStatus(args, transport) {
+  if (typeof args.orderId !== 'string' || !args.orderId) return failure('orderId is required.');
+  const { orders } = mockOrdersFor(transport);
+  const order = orders.find(item => item.orderId === args.orderId);
+  if (!order) return failure('Order not found in this illustrative mock account.');
+  const serverNow = Date.now();
+  return {
+    success: true,
+    data: {
+      orderId: order.orderId,
+      deliveryBy: order.isActiveOrder ? serverNow + 20 * 60 * 1000 : null,
+      serverNow,
+      ...(order.isActiveOrder ? { etaText: 'Illustrative ETA: 15–20 minutes' } : {}),
+      cancelled: false,
+      delivered: !order.isActiveOrder,
+      disabled: false,
+      statusText: order.orderDeliveryStatus,
+      pollIntervalSec: 30
+    },
+    message: 'Illustrative mock delivery status only; not real Swiggy delivery information.'
+  };
+}
+
 export function runMockFoodTool(name, args = {}, transport = {}) {
   if (name === 'search_restaurants') return runRestaurantSearch(args);
   if (name === 'get_restaurant_menu') return runRestaurantMenu(args);
   if (name === 'search_menu') return runDishSearch(args);
   if (name === 'update_food_cart') return runUpdateFoodCart(args, transport);
   if (name === 'get_food_cart') return runGetFoodCart(args, transport);
+  if (name === 'get_food_orders') return runGetFoodOrders(args, transport);
+  if (name === 'get_food_order_details') return runGetFoodOrderDetails(args, transport);
+  if (name === 'track_food_order') return runTrackFoodOrder(args, transport);
+  if (name === 'get_food_delivery_status') return runGetFoodDeliveryStatus(args, transport);
   return null;
 }

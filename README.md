@@ -64,6 +64,12 @@ Open **Smart Meals** while signed in to rank currently available CampusBite surp
 
 Students can save Swiggy restaurants and dishes from Smart Meals. These favorites are stored per CampusBite student alongside—but separately from—the existing surplus offer favorites, appear in Home's **Saved** filter, and are refreshed against current discovery results when available. Removed or unavailable Swiggy items remain identifiable and are shown with an unavailable or unverified status rather than silently deleted.
 
+### My Orders
+
+The existing **My Orders** view keeps CampusBite simulated orders in their own section and adds a separate Swiggy Food order-history section. History loads when the view opens and can be refreshed on demand. Order details and tracking are fetched only when requested; order details omit customer delivery addresses, contact details and payment metadata. Swiggy order IDs and statuses are displayed as returned and are never merged with CampusBite order IDs.
+
+In mock mode, Swiggy history, details and tracking are illustrative mock MCP responses, not real Swiggy account data. The backend does not persist Swiggy order payloads. Live access remains fail-closed until per-student delegated OAuth token wiring, real address handling and Swiggy partner approval are in place. No new order placement or payment functionality is included.
+
 ## API
 
 Base URL: `http://localhost:4000/api`. JSON request/response bodies. Apart from health and registration/login, requests require `Authorization: Bearer <session-token>`. Errors use `{ "error": "..." }`.
@@ -91,6 +97,9 @@ Base URL: `http://localhost:4000/api`. JSON request/response bodies. Apart from 
 | POST | `/groups/:id/confirm` | Compatibility alias that finalizes a group; each member then pays through the BatchBite payment flow |
 | GET | `/orders`, `/orders/:id` | Order history / details |
 | PATCH | `/orders/:id/status` | Simulate an allowed order status change |
+| GET | `/swiggy/orders?activeOnly=true&orderCount=5` | On-demand Swiggy Food history, using `get_food_orders` only when advertised at runtime |
+| GET | `/swiggy/orders/:orderId` | Fetch details for an order present in the signed-in student's Swiggy history |
+| GET | `/swiggy/orders/:orderId/tracking` | Fetch advertised tracking and delivery-status tools for an active Swiggy order |
 | GET/POST | `/sessions` | Browse / create public dining sessions; creation accepts optional `providerType` (`manual` by default, or `swiggy` with `swiggyRestaurantId` from `/restaurants`) |
 | POST | `/sessions/:id/join`, `/sessions/:id/leave` | Join or leave with `{student}` |
 | GET | `/sessions/:id/participants` | Session participant list |
@@ -147,11 +156,11 @@ From the project root, run:
 npm --prefix server test
 ```
 
-The integration tests start isolated API processes with temporary JSON stores and cover account/profile access, surplus and Swiggy favorites, recommendation scoring and unavailable-item filtering, missing nutrition metadata, stock races, individual ordering, group tiers/finalization/payments/cancellation, Swiggy group membership and organizer-only cart preparation, Food Buddy membership and waitlist promotion, reservations, and authorization.
+The integration tests start isolated API processes with temporary JSON stores and cover account/profile access, CampusBite and Swiggy order history/details/tracking, Swiggy order privacy, unavailable runtime tools and empty/error states, surplus and Swiggy favorites, recommendation scoring and unavailable-item filtering, missing nutrition metadata, stock races, individual ordering, group tiers/finalization/payments/cancellation, Swiggy group membership and organizer-only cart preparation, Food Buddy membership and waitlist promotion, reservations, and authorization.
 
 ## Architecture and Swiggy discovery
 
-The React app calls the Node REST API; it does not call MCP directly. JSON updates are serialized and written through a temporary file followed by an atomic rename. Restaurant discovery, menu search and cart preparation pass through the existing service interfaces and the `server/swiggy/` adapter. Mock mode advertises the documented Food tools `search_restaurants`, `get_restaurant_menu`, `search_menu`, `update_food_cart`, and `get_food_cart`; mock IDs, prices, restaurants, availability and cart totals are illustrative fixtures, never live Swiggy data. Swiggy BatchBite groups are persisted separately from local-surplus groups in `swiggyGroups`. Cart preparation reads the current cart first and refuses to replace unrelated existing cart contents. CampusBite surplus listings remain separate.
+The React app calls the Node REST API; it does not call MCP directly. JSON updates are serialized and written through a temporary file followed by an atomic rename. Restaurant discovery, menu search, cart preparation, and read-only order history/detail/tracking calls pass through the `server/swiggy/` adapter. Mock mode advertises the documented Food tools `search_restaurants`, `get_restaurant_menu`, `search_menu`, `update_food_cart`, `get_food_cart`, `get_food_orders`, `get_food_order_details`, `track_food_order`, and `get_food_delivery_status`. Order and commerce tools are checked against the runtime `tools/list` catalogue before calling. Order tool arguments and payload projections follow Swiggy's official references for [`get_food_orders`](https://mcp.swiggy.com/builders/docs/reference/food/get_food_orders/), [`get_food_order_details`](https://mcp.swiggy.com/builders/docs/reference/food/get_food_order_details/), [`track_food_order`](https://mcp.swiggy.com/builders/docs/reference/food/track_food_order/) and [`get_food_delivery_status`](https://mcp.swiggy.com/builders/docs/reference/food/get_food_delivery_status/). Mock IDs, prices, restaurants, availability, carts and orders are illustrative fixtures, never live Swiggy data. Swiggy BatchBite groups are persisted separately from local-surplus groups in `swiggyGroups`; Swiggy order responses are not persisted. CampusBite surplus listings and order history remain separate.
 
 The current live transport limitation is intentional: the discovery/cart adapter fails closed outside mock mode because the MCP client is not yet wired to each student's encrypted OAuth token, and the per-user Swiggy address flow is not connected. No live cart calls, order placement or Swiggy payments are enabled. Swiggy linking itself requires explicit configuration, partner approval, and exact redirect URI allowlisting. OAuth state is one-use and short-lived; access and rotating refresh tokens are encrypted with AES-256-GCM and associated with one CampusBite student. Tokens are never returned to the browser.
 

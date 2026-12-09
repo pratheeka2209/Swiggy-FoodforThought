@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import { inspectDb, transact } from './store.js';
 import { RestaurantService, MenuService, ReservationService } from './services/MockServices.js';
+import { SwiggyFoodDiscovery } from './swiggy/foodDiscovery.js';
 import batchbiteRouter from './batchbite.js';
 import { createSmartMealRouter } from './smartMealRoutes.js';
 import { getSwiggyConfig } from './swiggy/config.js';
@@ -19,11 +20,12 @@ import { SwiggyOAuthService } from './swiggy/oauthService.js';
 const app = express();
 const port = Number(process.env.PORT) || 4000;
 const scrypt = promisify(crypto.scrypt);
-const restaurantService = new RestaurantService();
-const menuService = new MenuService();
 const reservationService = new ReservationService();
 const swiggyConfig = getSwiggyConfig();
 const swiggyLogger = createSwiggyLogger();
+const foodDiscovery = new SwiggyFoodDiscovery({ config: swiggyConfig, logger: swiggyLogger });
+const restaurantService = new RestaurantService(foodDiscovery);
+const menuService = new MenuService(foodDiscovery);
 const swiggyOAuthService = new SwiggyOAuthService({
   config: swiggyConfig,
   inspectDb,
@@ -33,7 +35,10 @@ const swiggyOAuthService = new SwiggyOAuthService({
 const DAY = 24 * 60 * 60 * 1000;
 const allowedOrigins = new Set((process.env.CORS_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173').split(',').map(value => value.trim()).filter(Boolean));
 
-app.use(cors({ origin(origin, cb) { cb(null, !origin || allowedOrigins.has(origin)); } }));
+app.use(cors({
+  origin(origin, cb) { cb(null, !origin || allowedOrigins.has(origin)); },
+  exposedHeaders: ['x-campusbite-food-mode', 'x-campusbite-next-offset']
+}));
 app.use(express.json({ limit: '32kb' }));
 app.use(express.urlencoded({ extended: false, limit: '32kb' }));
 app.use((req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
@@ -156,8 +161,112 @@ app.use('/api/swiggy', auth, createSwiggyRouter({ config: swiggyConfig, logger: 
 app.use('/api', auth);
 
 app.get('/api/offers', async (req, res, next) => { try { res.json(await offerAvailability()); } catch (error) { next(error); } });
-app.get('/api/restaurants', async (req, res, next) => { try { res.json(await restaurantService.list()); } catch (error) { next(error); } });
-app.get('/api/menu', async (req, res, next) => { try { res.json(await menuService.list()); } catch (error) { next(error); } });
+function readNonNegativeInteger(value, fallback) {
+  if (value === undefined) return fallback;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+function readLocation(req) {
+  return {
+    ...(typeof req.query.addressId === 'string' ? { addressId: req.query.addressId } : {}),
+    ...(req.query.latitude !== undefined ? { latitude: req.query.latitude } : {}),
+    ...(req.query.longitude !== undefined ? { longitude: req.query.longitude } : {})
+  };
+}
+function markFoodDataMode(res) {
+  res.setHeader('x-campusbite-food-mode', swiggyConfig.mode);
+}
+function handleFoodDiscoveryError(error, res, next) {
+  if ([400, 404, 503].includes(error.status)) {
+    return fail(res, error.status, error.message);
+  }
+  if (error.status === 502) {
+    return fail(res, 502, 'Restaurant discovery is temporarily unavailable.');
+  }
+  next(error);
+}
+async function getRestaurantMenu(req, res, next, restaurantId) {
+  const page = readNonNegativeInteger(req.query.page, 1);
+  const pageSize = readNonNegativeInteger(req.query.pageSize, 5);
+  if (page === null || page < 1) return fail(res, 400, 'Page must be a positive whole number.');
+  if (pageSize === null || pageSize < 1 || pageSize > 8) return fail(res, 400, 'Page size must be between 1 and 8.');
+  try {
+    const data = await restaurantService.details(req.user.id, restaurantId, {
+      page,
+      pageSize,
+      ...readLocation(req)
+    });
+    markFoodDataMode(res);
+    res.json(data);
+  } catch (error) {
+    handleFoodDiscoveryError(error, res, next);
+  }
+}
+app.get('/api/restaurants', async (req, res, next) => {
+  const query = typeof req.query.q === 'string' ? req.query.q.trim() : 'popular restaurants';
+  const offset = readNonNegativeInteger(req.query.offset, 0);
+  if (!query || query.length > 120) return fail(res, 400, 'Search query must be between 1 and 120 characters.');
+  if (offset === null) return fail(res, 400, 'Offset must be a non-negative whole number.');
+  try {
+    const result = await restaurantService.list(req.user.id, {
+      query,
+      offset,
+      ...readLocation(req)
+    });
+    markFoodDataMode(res);
+    if (result.nextOffset !== undefined) {
+      res.setHeader('x-campusbite-next-offset', String(result.nextOffset));
+    }
+    res.json(result.restaurants);
+  } catch (error) {
+    handleFoodDiscoveryError(error, res, next);
+  }
+});
+app.get('/api/restaurants/:restaurantId/menu', async (req, res, next) => {
+  await getRestaurantMenu(req, res, next, req.params.restaurantId);
+});
+app.get('/api/restaurants/:restaurantId', async (req, res, next) => {
+  await getRestaurantMenu(req, res, next, req.params.restaurantId);
+});
+app.get('/api/menu', async (req, res, next) => {
+  const restaurantId = typeof req.query.restaurantId === 'string' ? req.query.restaurantId.trim() : '';
+  const query = typeof req.query.query === 'string'
+    ? req.query.query.trim()
+    : typeof req.query.q === 'string'
+      ? req.query.q.trim()
+      : '';
+  const offset = readNonNegativeInteger(req.query.offset, 0);
+  if (offset === null) return fail(res, 400, 'Offset must be a non-negative whole number.');
+  if (!query && !restaurantId) return res.json([]);
+  if (query.length > 120) return fail(res, 400, 'Search query must not exceed 120 characters.');
+
+  try {
+    let result;
+    if (query) {
+      result = await menuService.search(req.user.id, {
+          query,
+          restaurantId,
+          offset,
+          vegFilter: req.query.vegFilter === '1' ? 1 : undefined,
+          ...readLocation(req)
+        });
+    } else {
+      const page = readNonNegativeInteger(req.query.page, 1);
+      const pageSize = readNonNegativeInteger(req.query.pageSize, 5);
+      if (page === null || page < 1) return fail(res, 400, 'Page must be a positive whole number.');
+      if (pageSize === null || pageSize < 1 || pageSize > 8) return fail(res, 400, 'Page size must be between 1 and 8.');
+      result = await menuService.list(req.user.id, restaurantId, {
+          page,
+          pageSize,
+          ...readLocation(req)
+        });
+    }
+    markFoodDataMode(res);
+    res.json(result);
+  } catch (error) {
+    handleFoodDiscoveryError(error, res, next);
+  }
+});
 async function offerAvailability() {
   return inspectDb(db => offers.map(o => ({ ...o, available: Math.max(0, o.available - inventoryUsed(db, o.id)) })));
 }

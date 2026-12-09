@@ -1,0 +1,122 @@
+import { MockMcpTransport } from './MockMcpTransport.js';
+import { SwiggyMcpClient } from './mcpClient.js';
+
+const MOCK_ADDRESS_ID = 'mock-campus-address';
+
+function invalidArgument(message) {
+  return Object.assign(new Error(message), { status: 400 });
+}
+
+function invalidToolResponse() {
+  return Object.assign(new Error('The Swiggy Food tool returned an unexpected response.'), {
+    status: 502,
+    code: 'SWIGGY_FOOD_RESPONSE_INVALID'
+  });
+}
+
+function locationArguments(location = {}, { required = false, mockDefault = false } = {}) {
+  const addressId = typeof location.addressId === 'string' ? location.addressId.trim() : '';
+  const latitude = location.latitude === undefined ? undefined : Number(location.latitude);
+  const longitude = location.longitude === undefined ? undefined : Number(location.longitude);
+
+  if (addressId) return { addressId };
+  if (latitude !== undefined || longitude !== undefined) {
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+        latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+      throw invalidArgument('Provide a valid latitude and longitude pair.');
+    }
+    return { latitude, longitude };
+  }
+  if (required && mockDefault) return { addressId: MOCK_ADDRESS_ID };
+  if (required) throw invalidArgument('Provide an addressId or latitude and longitude.');
+  return {};
+}
+
+export class SwiggyFoodDiscovery {
+  constructor({ config, logger }) {
+    this.config = config;
+    this.logger = logger;
+    this.clients = new Map();
+  }
+
+  getClient(studentId) {
+    if (!studentId) throw invalidArgument('A signed-in CampusBite student is required.');
+    let client = this.clients.get(studentId);
+    if (!client) {
+      client = new SwiggyMcpClient({
+        mode: this.config.mode,
+        liveUrl: this.config.liveUrl,
+        transportFactory: () => new MockMcpTransport(),
+        logger: this.logger,
+        maxArgumentsBytes: this.config.maxArgumentsBytes
+      });
+      this.clients.set(studentId, client);
+    }
+    return client;
+  }
+
+  assertMockMode() {
+    if (this.config.mode !== 'mock') {
+      throw Object.assign(
+        new Error('Restaurant discovery is mock-only until the approved live transport is connected to per-student OAuth.'),
+        { status: 503, code: 'SWIGGY_LIVE_TRANSPORT_NOT_CONNECTED' }
+      );
+    }
+  }
+
+  async call(studentId, name, args) {
+    this.assertMockMode();
+    return this.getClient(studentId).callTool({ name, arguments: args });
+  }
+
+  async searchRestaurants(studentId, options = {}) {
+    const query = typeof options.query === 'string' && options.query.trim()
+      ? options.query.trim()
+      : 'popular restaurants';
+    const data = await this.call(studentId, 'search_restaurants', {
+      query,
+      offset: options.offset ?? 0,
+      ...locationArguments(options)
+    });
+    if (!data || !Array.isArray(data.restaurants) || !Array.isArray(data.dishes)) {
+      throw invalidToolResponse();
+    }
+    return data;
+  }
+
+  async getRestaurantMenu(studentId, restaurantId, options = {}) {
+    if (typeof restaurantId !== 'string' || !restaurantId.trim()) {
+      throw invalidArgument('A restaurantId is required.');
+    }
+    const data = await this.call(studentId, 'get_restaurant_menu', {
+      restaurantId: restaurantId.trim(),
+      page: options.page ?? 1,
+      pageSize: options.pageSize ?? 5,
+      ...locationArguments(options, {
+        required: true,
+        mockDefault: this.config.mode === 'mock'
+      })
+    });
+    if (!data || !data.restaurant || !Array.isArray(data.categories)) {
+      throw invalidToolResponse();
+    }
+    return data;
+  }
+
+  async searchDishes(studentId, options = {}) {
+    const query = typeof options.query === 'string' ? options.query.trim() : '';
+    if (!query) throw invalidArgument('A dish search query is required.');
+    const restaurantId = typeof options.restaurantId === 'string'
+      ? options.restaurantId.trim()
+      : '';
+    const data = await this.call(studentId, 'search_menu', {
+      query,
+      offset: options.offset ?? 0,
+      ...(restaurantId ? { restaurantIdOfAddedItem: restaurantId } : {}),
+      ...(options.vegFilter === 1 ? { vegFilter: 1 } : {}),
+      ...locationArguments(options)
+    });
+    if (!data || !Array.isArray(data.items)) throw invalidToolResponse();
+    return data;
+  }
+}

@@ -1,6 +1,6 @@
 # CampusBite
 
-A responsive campus food community prototype built with React, Vite, Express and local JSON persistence. BatchBite demonstrates simulated surplus meal group pricing; Food Buddy demonstrates student meetups at public restaurants. All inventory, student verification, checkout and reservations are demonstration data. Phase 1 adds a disabled-by-default backend foundation and delegated Swiggy account-linking endpoints; no Swiggy commerce calls or real order placement are enabled.
+A responsive campus food community prototype built with React, Vite, Express and local JSON persistence. BatchBite demonstrates simulated surplus meal group pricing; Food Buddy demonstrates student meetups at public restaurants. All inventory, student verification, checkout and reservations are demonstration data. Phase 1 adds disabled-by-default delegated Swiggy account-linking foundations; Phase 2 adds explicitly labeled mock-backed restaurant discovery and menu browsing. No live Swiggy data or order placement is enabled.
 
 ## Requirements
 
@@ -67,7 +67,11 @@ Base URL: `http://localhost:4000/api`. JSON request/response bodies. Apart from 
 | GET | `/auth/me` | Read current account |
 | POST | `/auth/logout` | Revoke current session |
 | GET | `/offers` | Demonstration surplus offers and price tiers |
-| GET | `/restaurants`, `/menu` | Mock service adapter data |
+| GET | `/restaurants?q=...&offset=...` | Search restaurants through the Swiggy Food adapter; list response remains an array |
+| GET | `/restaurants/:restaurantId` | Restaurant details and first menu page |
+| GET | `/restaurants/:restaurantId/menu?page=...&pageSize=...` | Paginated menu categories and dishes |
+| GET | `/menu?restaurantId=...` | Retrieve a restaurant menu |
+| GET | `/menu?query=...&restaurantId=...` | Search dishes, optionally scoped to a restaurant |
 | GET/PUT | `/students/profile` | Read or save profile preferences |
 | GET/POST | `/groups` | List groups / create group (`offerId,name,student,quantity`) |
 | GET | `/groups/:id` | Group details |
@@ -126,9 +130,11 @@ npm --prefix server test
 
 The integration tests start an isolated API process with a temporary JSON store and cover account/profile access, favorites, recommendations, stock races, individual ordering, group tiers/finalization/payments/cancellation, Food Buddy membership and waitlist promotion, reservations, and authorization.
 
-## Architecture and Phase 2
+## Architecture and Swiggy discovery
 
-The React app calls the Node REST API; it does not call MCP directly. JSON updates are serialized and written through a temporary file followed by an atomic rename. `server/services/MockServices.js` continues to provide the existing CampusBite demo adapters. The Phase 1 `server/swiggy/` foundation keeps mock MCP separate from delegated OAuth. Swiggy linking requires explicit live-mode configuration, Swiggy partner approval and exact redirect URI allowlisting. OAuth state is one-use and short-lived; access and rotating refresh tokens are encrypted with AES-256-GCM and associated with one CampusBite student. Tokens are never returned to the browser. Actual MCP commerce calls and ordering remain disabled.
+The React app calls the Node REST API; it does not call MCP directly. JSON updates are serialized and written through a temporary file followed by an atomic rename. Restaurant discovery and menus pass through the existing restaurant/menu service interfaces and the `server/swiggy/` adapter. Mock mode advertises the documented read-only Food tools `search_restaurants`, `get_restaurant_menu`, and `search_menu`; mock IDs, prices, restaurants, and availability are illustrative fixtures, never live Swiggy data. Restaurant APIs expose `x-campusbite-food-mode` so clients can label the source. CampusBite surplus listings remain separate.
+
+The current live transport limitation is intentional: the restaurant adapter fails closed outside mock mode because the MCP client is not yet wired to each student's encrypted OAuth token. No live tool calls or ordering are enabled. Swiggy linking itself requires explicit configuration, partner approval, and exact redirect URI allowlisting. OAuth state is one-use and short-lived; access and rotating refresh tokens are encrypted with AES-256-GCM and associated with one CampusBite student. Tokens are never returned to the browser.
 
 ## Environment
 

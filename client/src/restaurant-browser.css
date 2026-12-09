@@ -1,0 +1,40 @@
+.restaurant-browser{padding:24px;border:1px solid #e9e9eb;border-radius:16px;background:#fff}
+.restaurant-browser .section-heading{margin-bottom:16px}
+.restaurant-browser .section-heading h2{margin-top:8px;font:700 22px/1.3 'Inter';letter-spacing:-.5px}
+.restaurant-demo-notice{margin:0 0 18px;padding:10px 12px;border:1px solid #ffe2c4;border-radius:8px;background:#fff8f2;color:#79522c;font-size:11px;line-height:1.6}
+.restaurant-browser-searches{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:20px}
+.restaurant-search label{display:block;margin-bottom:7px;color:#686b78;font-size:11px;font-weight:600}
+.restaurant-search-control{display:flex;align-items:center;gap:8px;min-height:44px;padding:4px 5px 4px 12px;border:1px solid #e9e9eb;border-radius:8px;background:#fafafa;color:#93959f}
+.restaurant-search-control input{width:100%;min-width:0;border:0;outline:0;background:transparent;color:#02060c;font-size:12px}
+.restaurant-search-control button,.restaurant-dish-action button{flex:none;padding:9px 12px;border:0;border-radius:6px;background:#fc8019;color:#fff;font-size:11px;font-weight:700}
+.restaurant-card-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.restaurant-browser-card{overflow:hidden;border:1px solid #e9e9eb;border-radius:12px;background:#fff}
+.restaurant-browser-card>img{display:block;width:100%;height:145px;object-fit:cover;background:#f4f4f4}
+.restaurant-browser-card-body{padding:13px}
+.restaurant-card-title,.restaurant-detail-heading,.restaurant-card-foot{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.restaurant-card-title h3,.restaurant-detail-heading h3{margin:0;color:#02060c;font-size:15px}
+.restaurant-rating{display:inline-flex;align-items:center;gap:4px;flex:none;color:#27884e;font-size:11px;font-weight:700}
+.restaurant-browser-card-body>p,.restaurant-detail-heading p{margin:6px 0 10px;color:#686b78;font-size:11px}
+.restaurant-meta{display:flex;flex-wrap:wrap;gap:8px 12px;color:#777b86;font-size:10px}
+.restaurant-meta span{display:inline-flex;align-items:center;gap:4px}
+.restaurant-card-foot{margin-top:12px;padding-top:10px;border-top:1px solid #f0f0f5;color:#686b78;font-size:10px}
+.restaurant-open{color:#27884e;font-weight:700}
+.restaurant-closed{color:#ad5542;font-weight:700}
+.restaurant-view-menu,.restaurant-more,.restaurant-back{display:inline-flex;align-items:center;justify-content:center;gap:7px;border:0;background:none;color:#e07010;font-size:11px;font-weight:700}
+.restaurant-view-menu{margin-top:12px;padding:0}
+.restaurant-more{margin-top:16px;padding:9px 12px;border:1px solid #ffe2c4;border-radius:7px;background:#fff8f2}
+.restaurant-detail,.restaurant-dish-results{margin-top:14px;padding:16px;border:1px solid #e9e9eb;border-radius:12px;background:#fcfcfc}
+.restaurant-back{margin-bottom:14px;padding:0}
+.restaurant-detail-heading{align-items:flex-start}
+.restaurant-detail-heading h3{margin-top:4px;font-size:18px}
+.restaurant-menu-category{margin-top:16px}
+.restaurant-menu-category h4{margin:0 0 6px;padding-bottom:8px;border-bottom:1px solid #e9e9eb;color:#3d4152;font-size:13px}
+.restaurant-menu-item{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:11px 0;border-bottom:1px solid #f0f0f5;color:#02060c;font-size:12px}
+.restaurant-menu-item:last-child{border-bottom:0}
+.restaurant-menu-item p{margin:4px 0 0;color:#777b86;font-size:10px;line-height:1.5}
+.restaurant-menu-item>strong,.restaurant-dish-action>strong{flex:none;color:#3d4152;font-size:12px}
+.restaurant-dish-action{display:flex;align-items:center;gap:10px}
+.restaurant-loading{margin:16px 0;color:#777b86;font-size:12px}
+.restaurant-browser-error{margin:12px 0;padding:10px 12px;border:1px solid #f2c8c0;border-radius:8px;background:#fff5f3;color:#994738;font-size:11px}
+@media(max-width:760px){.restaurant-browser{padding:18px}.restaurant-card-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.restaurant-browser-searches,.restaurant-card-grid{grid-template-columns:1fr}.restaurant-browser .section-heading h2{font-size:19px}.restaurant-browser-card>img{height:170px}}

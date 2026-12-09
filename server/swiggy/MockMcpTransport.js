@@ -1,17 +1,8 @@
+import { mockFoodTools, runMockFoodTool } from './mockFoodData.js';
+
 export class MockMcpTransport {
   constructor({ tools } = {}) {
-    this.tools = tools || [
-      {
-        name: 'mock_discovery',
-        description: 'Mock read-only discovery tool.',
-        inputSchema: { type: 'object', properties: { query: { type: 'string' } }, additionalProperties: false }
-      },
-      {
-        name: 'mock_status',
-        description: 'Mock status tool.',
-        inputSchema: { type: 'object', properties: {}, additionalProperties: false }
-      }
-    ];
+    this.tools = tools || mockFoodTools;
     this.sessionId = 'mock-swiggy-session';
   }
 
@@ -51,21 +42,29 @@ export class MockMcpTransport {
           error: { code: -32601, message: 'Mock tool not found.' }
         };
       } else {
+        const output = runMockFoodTool(name, message.params?.arguments || {});
+        const result = output
+          ? {
+              content: [{ type: 'text', text: output.message || 'Mock Swiggy Food tool result.' }],
+              structuredContent: output,
+              isError: output.success === false
+            }
+          : {
+              content: [{ type: 'text', text: 'Mock MCP result.' }],
+              structuredContent: {
+                success: true,
+                data: {
+                  tool: name,
+                  arguments: message.params?.arguments || {},
+                  mode: 'mock'
+                }
+              },
+              isError: false
+            };
         response = {
           jsonrpc: '2.0',
           id: message.id,
-          result: {
-            content: [{ type: 'text', text: 'Mock MCP result.' }],
-            structuredContent: {
-              success: true,
-              data: {
-                tool: name,
-                arguments: message.params?.arguments || {},
-                mode: 'mock'
-              }
-            },
-            isError: false
-          }
+          result
         };
       }
     } else if (message.id !== undefined) {

@@ -8,6 +8,8 @@ import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { MockMcpTransport } from '../swiggy/MockMcpTransport.js';
 import { SwiggyMcpClient } from '../swiggy/mcpClient.js';
+import { SwiggyFoodDiscovery } from '../swiggy/foodDiscovery.js';
+import { getSwiggyConfig } from '../swiggy/config.js';
 import { redactValue, createSwiggyLogger } from '../swiggy/logger.js';
 
 let server;
@@ -78,8 +80,16 @@ test('mock MCP transport discovers tools at runtime', async () => {
   });
   const catalogue = await client.listTools();
   assert.ok(Array.isArray(catalogue.tools));
-  assert.ok(catalogue.tools.length > 0);
   assert.ok(catalogue.tools.every(tool => typeof tool.name === 'string'));
+  for (const name of ['search_restaurants', 'get_restaurant_menu', 'search_menu']) {
+    assert.ok(catalogue.tools.some(tool => tool.name === name));
+  }
+  assert.ok(catalogue.tools.every(tool =>
+    ['search_restaurants', 'get_restaurant_menu', 'search_menu'].includes(tool.name)
+  ));
+  assert.ok(catalogue.tools.find(tool => tool.name === 'search_restaurants').inputSchema.required.includes('query'));
+  assert.ok(catalogue.tools.find(tool => tool.name === 'get_restaurant_menu').inputSchema.required.includes('restaurantId'));
+  assert.ok(catalogue.tools.find(tool => tool.name === 'search_menu').inputSchema.required.includes('query'));
   await client.disconnect();
 });
 
@@ -90,10 +100,10 @@ test('mock MCP tools/call only uses a tool from the runtime catalogue', async ()
     logger: createSwiggyLogger()
   });
   const result = await client.callTool({
-    name: 'mock_status',
-    arguments: { query: 'safe' }
+    name: 'search_restaurants',
+    arguments: { query: 'popular restaurants' }
   });
-  assert.equal(result.mode, 'mock');
+  assert.ok(Array.isArray(result.restaurants));
   await assert.rejects(
     client.callTool({ name: 'tool_not_advertised', arguments: {} }),
     error => error.status === 404
@@ -111,6 +121,17 @@ test('live MCP calls are blocked and live transport is not enabled', async () =>
   await assert.rejects(
     client.callTool({ name: 'anything', arguments: {} }),
     error => error.status === 503 && error.code === 'LIVE_MCP_NOT_ENABLED'
+  );
+});
+
+test('restaurant discovery fails closed when configured for live mode', async () => {
+  const discovery = new SwiggyFoodDiscovery({
+    config: getSwiggyConfig({ SWIGGY_MCP_MODE: 'live' }),
+    logger: createSwiggyLogger()
+  });
+  await assert.rejects(
+    discovery.searchRestaurants('student-id', { query: 'biryani' }),
+    error => error.status === 503 && error.code === 'SWIGGY_LIVE_TRANSPORT_NOT_CONNECTED'
   );
 });
 
@@ -182,16 +203,74 @@ test('Swiggy status and runtime tool routes require CampusBite auth', async () =
   assert.equal(toolsBody.mode, 'mock');
   assert.ok(toolsBody.tools.length > 0);
 
+  const restaurants = await fetch(`${base}/restaurants`, {
+    headers: { authorization: `Bearer ${userToken}` }
+  });
+  assert.equal(restaurants.status, 200);
+  assert.equal(restaurants.headers.get('x-campusbite-food-mode'), 'mock');
+  const restaurantList = await restaurants.json();
+  assert.ok(restaurantList.length > 0);
+  assert.equal(restaurantList[0].availabilityStatus, 'OPEN');
+  assert.equal(restaurantList[0].id.startsWith('mock-'), true);
+
+  const restaurantSearch = await fetch(`${base}/restaurants?q=biryani`, {
+    headers: { authorization: `Bearer ${userToken}` }
+  });
+  assert.equal(restaurantSearch.status, 200);
+  const restaurantSearchBody = await restaurantSearch.json();
+  assert.equal(restaurantSearchBody.length, 1);
+  assert.equal(restaurantSearchBody[0].id, 'mock-rest-spice');
+
+  const restaurantDetails = await fetch(`${base}/restaurants/mock-rest-spice`, {
+    headers: { authorization: `Bearer ${userToken}` }
+  });
+  assert.equal(restaurantDetails.status, 200);
+  const details = await restaurantDetails.json();
+  assert.equal(details.restaurant.id, 'mock-rest-spice');
+  assert.ok(Array.isArray(details.categories));
+  assert.equal(typeof details.restaurant.avgRating, 'number');
+
+  const firstMenuPage = await fetch(`${base}/menu?restaurantId=mock-rest-spice&pageSize=1`, {
+    headers: { authorization: `Bearer ${userToken}` }
+  });
+  assert.equal(firstMenuPage.status, 200);
+  assert.equal(firstMenuPage.headers.get('x-campusbite-food-mode'), 'mock');
+  const firstMenuBody = await firstMenuPage.json();
+  assert.equal(firstMenuBody.restaurant.id, 'mock-rest-spice');
+  assert.equal(firstMenuBody.hasMore, true);
+  assert.ok(firstMenuBody.categories[0].items[0].id.startsWith('mock-'));
+
+  const secondMenuPage = await fetch(`${base}/restaurants/mock-rest-spice/menu?page=2&pageSize=1`, {
+    headers: { authorization: `Bearer ${userToken}` }
+  });
+  assert.equal(secondMenuPage.status, 200);
+  const secondMenuBody = await secondMenuPage.json();
+  assert.equal(secondMenuBody.page, 2);
+  assert.equal(secondMenuBody.categories.length, 1);
+
+  const invalidLocation = await fetch(`${base}/restaurants/mock-rest-spice?latitude=12.5`, {
+    headers: { authorization: `Bearer ${userToken}` }
+  });
+  assert.equal(invalidLocation.status, 400);
+
+  const dishSearch = await fetch(`${base}/menu?query=biryani`, {
+    headers: { authorization: `Bearer ${userToken}` }
+  });
+  assert.equal(dishSearch.status, 200);
+  const dishSearchBody = await dishSearch.json();
+  assert.ok(dishSearchBody.items.some(item => item.name === 'Chicken Dum Biryani'));
+  assert.equal(dishSearchBody.items[0].restaurant_id, 'mock-rest-spice');
+
   const call = await fetch(`${base}/swiggy/tools/call`, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${userToken}`,
       'content-type': 'application/json'
     },
-    body: JSON.stringify({ name: 'mock_status', arguments: { query: 'safe' } })
+    body: JSON.stringify({ name: 'search_restaurants', arguments: { query: 'popular restaurants' } })
   });
   assert.equal(call.status, 200);
   const callBody = await call.json();
   assert.equal(callBody.success, true);
-  assert.equal(callBody.data.mode, 'mock');
+  assert.ok(Array.isArray(callBody.data.restaurants));
 });

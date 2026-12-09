@@ -3,6 +3,7 @@ import{Utensils,Users,Search,MapPin,Clock,ArrowRight,Plus,Minus,Check,Heart,Leaf
 import BatchBite from'./BatchBite.jsx';
 import FoodBuddy from'./FoodBuddy.jsx';
 import SmartMealMatching from'./SmartMealMatching.jsx';
+import RestaurantBrowser from'./RestaurantBrowser.jsx';
 import {API_BASE} from'./api.js';
 import {BIRYANI_IMAGE,fallbackFoodImage,imageForOffer} from'./food-images.js';
 
@@ -257,6 +258,7 @@ export default function App(){
 
             {/* Meal cards */}
             {authToken&&<>
+            <RestaurantBrowser api={API} token={authToken}/>
             <section className="section-block" data-reveal>
               <div className="section-heading">
                 <div><span className="section-kicker">TONIGHT'S GOOD FINDS</span><h2>Good food, going for less.</h2></div>
@@ -356,7 +358,7 @@ export default function App(){
         </div>
         <div className="footer-bottom">
           <span>CampusBite · Hackathon prototype</span>
-          <span>Simulated data · No live Swiggy integration in Phase 1</span>
+          <span>Restaurant browsing uses mock Swiggy tool data · no live Swiggy connection or orders</span>
         </div>
       </footer>
 

@@ -30,6 +30,7 @@ export default function App(){
   const[offers,setOffers]=useState([]);
   const[sessions,setSessions]=useState([]);
   const[favorites,setFavorites]=useState([]);
+  const[swiggyFavorites,setSwiggyFavorites]=useState([]);
   const[recommendations,setRecommendations]=useState([]);
   const[launchOffer,setLaunchOffer]=useState('');
   const[launchOfferMode,setLaunchOfferMode]=useState('create');
@@ -43,16 +44,16 @@ export default function App(){
   const[mySessions,setMySessions]=useState([]);
 
   useEffect(()=>{
-    if(!authToken){setAuthLoading(false);return;}
+    if(!authToken){setAuthLoading(false);setSwiggyFavorites([]);return;}
     const headers={Authorization:`Bearer ${authToken}`};
-    Promise.all([fetch(API+'/offers',{headers}),fetch(API+'/sessions',{headers}),fetch(API+'/students/profile',{headers}),fetch(API+'/favorites',{headers}),fetch(API+'/recommendations',{headers})])
-      .then(async([offerRes,sessionRes,profileRes,favoriteRes,recommendationRes])=>{
-        const responses=[offerRes,sessionRes,profileRes,favoriteRes,recommendationRes];
+    Promise.all([fetch(API+'/offers',{headers}),fetch(API+'/sessions',{headers}),fetch(API+'/students/profile',{headers}),fetch(API+'/favorites',{headers}),fetch(API+'/favorites/swiggy',{headers}),fetch(API+'/recommendations',{headers})])
+      .then(async([offerRes,sessionRes,profileRes,favoriteRes,swiggyFavoriteRes,recommendationRes])=>{
+        const responses=[offerRes,sessionRes,profileRes,favoriteRes,swiggyFavoriteRes,recommendationRes];
         if(responses.some(response=>response.status===401))throw new Error('session');
         if(responses.some(response=>!response.ok))throw new Error('Could not load your account data. Refresh to try again.');
-        const [offersData,sessionsData,profileData,favoriteData,recommendationData]=await Promise.all(responses.map(response=>response.json()));
-        setProfile(profileData);setOffers(offersData);setSessions(sessionsData);setFavorites(favoriteData);setRecommendations(recommendationData);setMySessions(sessionsData.filter(s=>s.viewerMember||s.viewerHost).map(s=>s.id));
-      }).catch(error=>{if(error.message==='session'){localStorage.removeItem('campusbite-session');setAuthToken('');}else notify(error.message);}).finally(()=>setAuthLoading(false));
+        const [offersData,sessionsData,profileData,favoriteData,swiggyFavoriteData,recommendationData]=await Promise.all(responses.map(response=>response.json()));
+        setProfile(profileData);setOffers(offersData);setSessions(sessionsData);setFavorites(favoriteData);setSwiggyFavorites(swiggyFavoriteData);setRecommendations(recommendationData);setMySessions(sessionsData.filter(s=>s.viewerMember||s.viewerHost).map(s=>s.id));
+      }).catch(error=>{if(error.message==='session'){localStorage.removeItem('campusbite-session');setAuthToken('');setSwiggyFavorites([]);}else notify(error.message);}).finally(()=>setAuthLoading(false));
   },[authToken]);
 
   const notify=t=>{setToast(t);setTimeout(()=>setToast(''),2800)};
@@ -85,7 +86,7 @@ export default function App(){
     },{threshold:.12});
     targets.forEach(target=>observer.observe(target));
     return()=>observer.disconnect();
-  },[page,offers,sessions,favorites,homeFilter,query]);
+  },[page,offers,sessions,favorites,swiggyFavorites,homeFilter,query]);
 
   async function apiRequest(path,options={}){
     const res=await fetch(API+path,{...options,headers:{Authorization:`Bearer ${authToken}`,...(options.body?{'Content-Type':'application/json'}:{}),...(options.headers||{})}});
@@ -113,6 +114,20 @@ export default function App(){
     const saved=favorites.includes(offer.id);
     try{await apiRequest(`/favorites/${offer.id}`,{method:saved?'DELETE':'POST'});setFavorites(items=>saved?items.filter(id=>id!==offer.id):[...new Set([...items,offer.id])]);notify(saved?'Meal removed from saved items.':'Meal saved.');}
     catch(error){notify(error.message);}
+  }
+
+  async function toggleSwiggyFavorite(favorite){
+    try{
+      if(favorite.id){
+        await apiRequest(`/favorites/swiggy/${encodeURIComponent(favorite.id)}`,{method:'DELETE'});
+        setSwiggyFavorites(items=>items.filter(item=>item.id!==favorite.id));
+        notify('Swiggy favorite removed.');
+      }else{
+        const saved=await apiRequest('/favorites/swiggy',{method:'POST',body:JSON.stringify(favorite)});
+        setSwiggyFavorites(items=>[saved,...items.filter(item=>item.id!==saved.id)]);
+        notify('Swiggy favorite saved.');
+      }
+    }catch(error){notify(error.message);}
   }
 
   async function saveProfile(){setProfileSaving(true);try{const saved=await apiRequest('/students/profile',{method:'PUT',body:JSON.stringify(profile)});setProfile(saved);const next=await apiRequest('/recommendations');setRecommendations(next);notify('Preferences saved.');}catch(error){notify(error.message);}finally{setProfileSaving(false);}}
@@ -265,11 +280,12 @@ export default function App(){
                 <button className="text-link" onClick={()=>go('BatchBite')}>See all meals <ArrowRight size={15}/></button>
               </div>
               <div className="home-deal-filters" role="group" aria-label="Filter meal deals">
-                {[['all','All deals'],['veg','Veg picks'],['budget','Under ₹100'],['saved','Saved']].map(([value,label])=><button type="button" key={value} className={homeFilter===value?'active':''} aria-pressed={homeFilter===value} onClick={()=>setHomeFilter(value)}>{label}{value==='saved'&&favorites.length>0&&<span>{favorites.length}</span>}</button>)}
+                {[['all','All deals'],['veg','Veg picks'],['budget','Under ₹100'],['saved','Saved']].map(([value,label])=><button type="button" key={value} className={homeFilter===value?'active':''} aria-pressed={homeFilter===value} onClick={()=>setHomeFilter(value)}>{label}{value==='saved'&&favorites.length+swiggyFavorites.length>0&&<span>{favorites.length+swiggyFavorites.length}</span>}</button>)}
               </div>
               <div className="meal-grid">
                 {homeOffers.slice(0,3).map(o=><MealCard key={o.id} offer={o} saved={favorites.includes(o.id)} onFavorite={()=>toggleFavorite(o)} onJoin={()=>{setLaunchOffer(o.id);setLaunchOfferMode('create');go('BatchBite')}} onOrder={()=>{setLaunchOffer(o.id);setLaunchOfferMode('individual');go('BatchBite')}}/>)}
-                {homeOffers.length===0&&<div className="home-empty"><span>{homeFilter==='saved'?'♡':'🍽️'}</span><b>{homeFilter==='saved'?'No saved meals yet':'No meals match this filter'}</b><small>{homeFilter==='saved'?'Tap the heart on a meal to save it here.':'Try another filter or browse all available meals.'}</small><button type="button" className="text-link" onClick={()=>{setHomeFilter('all');setQuery('');}}>Show all meals <ArrowRight size={14}/></button></div>}
+                {homeFilter==='saved'&&swiggyFavorites.map(favorite=><SwiggySavedFavorite key={favorite.id} favorite={favorite} onRemove={()=>toggleSwiggyFavorite(favorite)}/>)}
+                {homeOffers.length===0&&!(homeFilter==='saved'&&swiggyFavorites.length>0)&&<div className="home-empty"><span>{homeFilter==='saved'?'♡':'🍽️'}</span><b>{homeFilter==='saved'?'No saved meals yet':'No meals match this filter'}</b><small>{homeFilter==='saved'?'Tap a heart on a surplus meal, Swiggy restaurant or dish to save it here.':'Try another filter or browse all available meals.'}</small><button type="button" className="text-link" onClick={()=>{setHomeFilter('all');setQuery('');}}>Show all meals <ArrowRight size={14}/></button></div>}
               </div>
             </section>
 
@@ -311,7 +327,7 @@ export default function App(){
       )}
 
       {page==='Food Buddy'&&<FoodBuddy profile={profile} notify={notify} token={authToken}/>}
-      {page==='Smart Meals'&&<SmartMealMatching api={API} token={authToken} profile={profile}/>}
+      {page==='Smart Meals'&&<SmartMealMatching api={API} token={authToken} profile={profile} swiggyFavorites={swiggyFavorites} onToggleSwiggyFavorite={toggleSwiggyFavorite}/>}
 
       {page==='Profile'&&(
         <main className="page-main profile-page">
@@ -327,7 +343,7 @@ export default function App(){
             <label>Department<input maxLength="80" value={profile.department||''} onChange={e=>setProfile({...profile,department:e.target.value})}/></label>
             <label>Interests (comma separated)<input maxLength="400" value={(profile.interests||[]).join(', ')} onChange={e=>setProfile({...profile,interests:e.target.value.split(',').map(x=>x.trim()).filter(Boolean).slice(0,20)})}/></label>
             <button className="btn-primary" disabled={profileSaving} onClick={saveProfile}>{profileSaving?'Saving…':'Save preferences'} <Check size={15}/></button>
-            <button className="btn-light" onClick={async()=>{try{await apiRequest('/auth/logout',{method:'POST'});}catch{}localStorage.removeItem('campusbite-session');setAuthToken('');setPage('Home');setAuthMode('');setAuthLoading(false);}}>Sign out</button>
+            <button className="btn-light" onClick={async()=>{try{await apiRequest('/auth/logout',{method:'POST'});}catch{}localStorage.removeItem('campusbite-session');setAuthToken('');setSwiggyFavorites([]);setPage('Home');setAuthMode('');setAuthLoading(false);}}>Sign out</button>
             <small className="prototype-copy">Prototype onboarding · Verification is simulated for this demo.</small>
           </div>
           <div className="recommendation"><span className="section-kicker">PICKED FOR YOU <Sparkles size={13}/></span><h3>Made for your kind of meal.</h3><p>Simple, transparent recommendations based on your saved budget and food preference.</p>
@@ -420,6 +436,33 @@ function MealCard({offer:o,onJoin,onOrder,saved,onFavorite}){
           <button className="meal-action home-order-action" onClick={onOrder}>Order now <ArrowRight size={15}/></button>
           <button className="meal-action home-group-action" onClick={onJoin}><Users size={15}/> Group order</button>
         </div>
+      </div>
+    </article>
+  );
+}
+
+function SwiggySavedFavorite({favorite,onRemove}){
+  const image=favorite.currentImageUrl||favorite.imageUrl||favorite.restaurantDetails?.imageUrl;
+  const availabilityLabel=favorite.availability==='available'
+    ? 'Available for Swiggy delivery'
+    : favorite.availability==='unavailable'
+      ? 'Currently unavailable'
+      : 'Availability not verified';
+  return(
+    <article className="swiggy-saved-card" data-reveal>
+      <div className="swiggy-saved-image">
+        {image?<img src={image} alt={favorite.name} onError={fallbackFoodImage}/>:<span>🍽️</span>}
+        <span className="swiggy-saved-kind">{favorite.itemType==='dish'?'DISH':'RESTAURANT'}</span>
+      </div>
+      <div className="swiggy-saved-content">
+        <span className="swiggy-saved-source">{favorite.sourceMode==='mock'?'ILLUSTRATIVE SWIGGY MOCK':'SWIGGY FOOD'}</span>
+        <h3>{favorite.name}</h3>
+        {favorite.itemType==='dish'&&<small>{favorite.restaurantName}</small>}
+        {favorite.itemType==='restaurant'&&<small>{(favorite.restaurantDetails?.cuisines||[]).join(', ')||favorite.restaurantDetails?.areaName||'Restaurant listing'}</small>}
+        <p className={favorite.availability==='unavailable'?'unavailable':''}>{availabilityLabel}</p>
+        {favorite.availabilityNote&&<small>{favorite.availabilityNote}</small>}
+        {favorite.itemType==='dish'&&(favorite.currentPrice??favorite.price)!==undefined&&<strong>₹{favorite.currentPrice??favorite.price}</strong>}
+        <button type="button" className="swiggy-saved-remove" onClick={onRemove}><Heart size={14} fill="currentColor"/> Remove favorite</button>
       </div>
     </article>
   );

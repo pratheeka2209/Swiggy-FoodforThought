@@ -38,5 +38,15 @@
 .smart-meal-empty>span{font-size:32px}
 .smart-meal-empty h2{margin:10px 0 6px;color:#27211d;font-size:21px}
 .smart-meal-empty p{margin:0 auto;max-width:460px;color:#716960;font-size:13px;line-height:1.6}
+.smart-meal-provider-label{display:inline-flex;margin-bottom:8px;color:#a45017;font-size:9px;font-weight:800;letter-spacing:.7px}
+.smart-meal-source-note{margin:8px 0 14px;color:#716960;font-size:11px;line-height:1.6}
+.swiggy-meal-results{padding-top:22px;border-top:1px solid #eee4da}
+.swiggy-restaurant-card .smart-meal-stock{margin:6px 0;color:#716960;line-height:1.5}
+.smart-meal-actions{display:flex;align-items:center;gap:8px;margin-top:12px}
+.smart-meal-actions .btn-primary{min-height:40px;padding:10px 13px;font-size:11px}
+.smart-meal-favorite{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;padding:8px 11px;border:1px solid #eddfd3;border-radius:10px;background:#fff;color:#6b625b;font-size:11px;font-weight:700;cursor:pointer}
+.smart-meal-favorite.saved,.smart-meal-favorite:hover{border-color:#f1c2a0;background:#fff6ee;color:#d4590b}
+.swiggy-dish-heading{margin-top:30px}
+.swiggy-dish-card .smart-meal-favorite{width:100%;margin-top:12px}
 @media(max-width:850px){.smart-meal-form{grid-template-columns:repeat(2,minmax(0,1fr))}.smart-meal-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:600px){.smart-meal-form{grid-template-columns:1fr;padding:18px;gap:13px}.smart-meal-grid{grid-template-columns:1fr}.smart-meal-image{height:210px}.smart-meal-results-heading{align-items:flex-start;flex-direction:column;gap:9px}.smart-meal-heading{padding-top:0}.smart-meal-heading h1{font-size:30px}}

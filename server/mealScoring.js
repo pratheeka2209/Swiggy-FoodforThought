@@ -94,7 +94,11 @@ function scoreMeal(meal, preferences, context) {
   const reasons = ['Fits your selected budget.'];
 
   if (foodMatch) reasons.push(`Matches your ${preferences.foodPreference === 'vegetarian' ? 'vegetarian' : 'non-vegetarian'} preference.`);
-  if (cuisineMatch) reasons.push('Matches your preferred cuisine.');
+  if (cuisineMatch) {
+    reasons.push(meal.cuisineSource === 'restaurant'
+      ? 'The restaurant lists your preferred cuisine.'
+      : 'Matches your preferred cuisine.');
+  }
   if (dietaryMatch) reasons.push(`Matches your ${preferences.dietaryPreference.replace('-', ' ')} preference.`);
   if (discount.amount > 0) reasons.push(`Discount available: ₹${discount.amount} off.`);
   if (preferences.goal === 'best-value' && (discount.percent >= 15 || context.minPrice === price)) reasons.push('Offers good value for money.');

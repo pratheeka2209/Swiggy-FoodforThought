@@ -1,12 +1,13 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { recommendMeals } from '../mealScoring.js';
+import { getSwiggyMealRecommendations } from '../mealRecommendationService.js';
 
 let server, tempDir, dbFile, base;
 const users = {};
@@ -133,6 +134,184 @@ test('smart meal scoring rewards known cuisine and dietary matches without guess
   assert.ok(results[0].reasons.some(reason => reason.includes('healthy')));
   assert.equal(results.find(item => item.meal.id === 'unlabelled').cuisineUnknown, true);
   assert.equal(results.find(item => item.meal.id === 'unlabelled').dietaryUnknown, true);
+});
+
+test('Swiggy meal matching uses returned IDs, prices and stock without guessing nutrition', async () => {
+  const preferences = {
+    budgetBand: 'custom',
+    customBudget: 200,
+    foodPreference: 'vegetarian',
+    cuisine: 'north-indian',
+    dietaryPreference: 'high-protein',
+    goal: 'most-suitable'
+  };
+  const restaurant = {
+    id: 'mock-rest-spice',
+    name: 'Campus Spice Kitchen',
+    cuisines: ['North Indian', 'Mughlai'],
+    availabilityStatus: 'OPEN'
+  };
+  const result = getSwiggyMealRecommendations({
+    restaurant,
+    menu: {
+      restaurant: { id: restaurant.id, isOpen: true },
+      hasMore: false,
+      categories: [{
+        title: 'Mains',
+        items: [
+          { id: 'available-paneer', name: 'Paneer Bowl', price: 120, inStock: 4, isVeg: true },
+          { id: 'unavailable-paneer', name: 'Out of Stock Paneer', price: 80, inStock: 0, isVeg: true },
+          { id: 'unknown-stock', name: 'Unknown Stock Bowl', price: 95, isVeg: true },
+          { id: 'unknown-veg', name: 'Unclassified Bowl', price: 100, inStock: 2 },
+          { id: 'missing-price', name: 'Unpriced Dish', inStock: 3, isVeg: true }
+        ],
+        subcategories: [{ title: 'Nested', items: [{ id: 'nested-dish', name: 'Nested Dish', price: 90, inStock: 2, isVeg: true }] }]
+      }]
+    },
+    preferences,
+    favoriteIds: ['swiggy-dish:mock-rest-spice:available-paneer']
+  });
+  assert.deepEqual(result.recommendations.map(item => item.meal.swiggyItemId), ['available-paneer', 'nested-dish']);
+  const paneer = result.recommendations[0];
+  assert.equal(paneer.price, 120);
+  assert.equal(paneer.meal.swiggyRestaurantId, restaurant.id);
+  assert.equal(paneer.meal.isFavorite, true);
+  assert.equal(paneer.dietaryUnknown, true);
+  assert.equal('calories' in paneer.meal, false);
+  assert.equal('ingredients' in paneer.meal, false);
+  assert.equal('allergens' in paneer.meal, false);
+  assert.ok(result.notices.some(notice => notice.includes('Unavailable Swiggy dishes were excluded')));
+  assert.ok(result.notices.some(notice => notice.includes('without a numeric stock count were excluded')));
+  assert.ok(result.notices.some(notice => notice.includes('not each dish')));
+
+  const closedRestaurant = getSwiggyMealRecommendations({
+    restaurant: { ...restaurant, availabilityStatus: 'CLOSED' },
+    menu: { restaurant: { id: restaurant.id }, categories: [] },
+    preferences,
+    favoriteIds: []
+  });
+  assert.deepEqual(closedRestaurant.recommendations, []);
+});
+
+test('Smart Meal Matching returns open Swiggy restaurants and selected-menu recommendations separately', async () => {
+  const preferences = {
+    budgetBand: 'custom',
+    customBudget: 300,
+    foodPreference: 'vegetarian',
+    cuisine: 'north-indian',
+    dietaryPreference: 'healthy',
+    goal: 'most-suitable',
+    swiggyQuery: 'Campus Spice Kitchen'
+  };
+  const discoveries = await post('/smart-meals/recommend', preferences, 'a');
+  assert.equal(discoveries.status, 200);
+  assert.equal(discoveries.data.swiggyMode, 'mock');
+  assert.ok(discoveries.data.recommendations.length > 0);
+  assert.deepEqual(discoveries.data.swiggyRestaurants.map(item => item.id), ['mock-rest-spice']);
+  assert.deepEqual(discoveries.data.swiggyRecommendations, []);
+
+  const selected = await post('/smart-meals/recommend', {
+    ...preferences,
+    swiggyRestaurantId: 'mock-rest-spice'
+  }, 'a');
+  assert.equal(selected.status, 200);
+  assert.ok(selected.data.swiggyRecommendations.length > 0);
+  assert.ok(selected.data.swiggyRecommendations.every(item =>
+    item.meal.swiggyRestaurantId === 'mock-rest-spice' &&
+    item.meal.available > 0 &&
+    item.price <= preferences.customBudget
+  ));
+  assert.ok(selected.data.swiggyRecommendations.some(item =>
+    item.meal.swiggyItemId === 'mock-item-paneer-rice' && item.price === 189
+  ));
+  assert.ok(selected.data.swiggyRecommendations.every(item => item.dietaryUnknown));
+  assert.ok(selected.data.notices.some(notice => notice.includes('Nutrition and dietary labels')));
+
+  const closedOnly = await post('/smart-meals/recommend', {
+    ...preferences,
+    swiggyQuery: 'Riverstone Dosa Demo'
+  }, 'a');
+  assert.deepEqual(closedOnly.data.swiggyRestaurants, []);
+  assert.ok(closedOnly.data.swiggyError.includes('open for delivery'));
+});
+
+test('Swiggy restaurant and dish favorites deduplicate, refresh availability and stay per-student', async () => {
+  const surplusBefore = await api('/favorites', {}, 'a');
+  assert.equal((await api('/favorites/swiggy', {}, 'anonymous')).status, 401);
+
+  const restaurantRequest = {
+    type: 'restaurant',
+    restaurantId: 'mock-rest-spice',
+    name: 'Campus Spice Kitchen'
+  };
+  const restaurantSaved = await post('/favorites/swiggy', restaurantRequest, 'a');
+  assert.equal(restaurantSaved.status, 201);
+  assert.equal(restaurantSaved.data.providerType, 'swiggy');
+  assert.equal(restaurantSaved.data.itemType, 'restaurant');
+  assert.equal(restaurantSaved.data.restaurantId, restaurantRequest.restaurantId);
+  assert.equal(restaurantSaved.data.availability, 'available');
+  assert.equal('studentId' in restaurantSaved.data, false);
+
+  const restaurantDuplicate = await post('/favorites/swiggy', restaurantRequest, 'a');
+  assert.equal(restaurantDuplicate.status, 200);
+  assert.equal(restaurantDuplicate.data.id, restaurantSaved.data.id);
+
+  const dishRequest = {
+    type: 'dish',
+    restaurantId: 'mock-rest-spice',
+    swiggyItemId: 'mock-item-paneer-rice',
+    name: 'Paneer Pulao Bowl'
+  };
+  const dishSaved = await post('/favorites/swiggy', dishRequest, 'a');
+  assert.equal(dishSaved.status, 201);
+  assert.equal(dishSaved.data.swiggyItemId, dishRequest.swiggyItemId);
+  assert.equal(dishSaved.data.price, 189);
+  assert.equal((await post('/favorites/swiggy', dishRequest, 'a')).status, 200);
+
+  const closedDish = await post('/favorites/swiggy', {
+    type: 'dish',
+    restaurantId: 'mock-rest-riverstone',
+    swiggyItemId: 'mock-item-onion-uttapam',
+    name: 'Onion Uttapam'
+  }, 'a');
+  assert.equal(closedDish.status, 201);
+
+  const stored = JSON.parse(await readFile(dbFile, 'utf8'));
+  const alpha = stored.students.find(student => student.email === 'alpha@example.edu');
+  stored.favorites.push({
+    id: 'removed-swiggy-favorite-test',
+    studentId: alpha.id,
+    providerType: 'swiggy',
+    itemType: 'dish',
+    restaurantId: 'mock-rest-spice',
+    swiggyItemId: 'removed-menu-id',
+    name: 'Removed test dish',
+    restaurantName: 'Campus Spice Kitchen',
+    sourceMode: 'mock',
+    createdAt: new Date().toISOString()
+  });
+  await writeFile(dbFile, JSON.stringify(stored));
+
+  const favorites = await api('/favorites/swiggy', {}, 'a');
+  assert.equal(favorites.status, 200);
+  assert.equal(favorites.data.filter(item =>
+    item.itemType === 'restaurant' && item.restaurantId === restaurantRequest.restaurantId
+  ).length, 1);
+  assert.equal(favorites.data.find(item => item.id === restaurantSaved.data.id).availability, 'available');
+  assert.equal(favorites.data.find(item => item.id === dishSaved.data.id).availability, 'available');
+  assert.equal(favorites.data.find(item => item.id === closedDish.data.id).availability, 'unavailable');
+  const removed = favorites.data.find(item => item.id === 'removed-swiggy-favorite-test');
+  assert.equal(removed.availability, 'unavailable');
+  assert.match(removed.availabilityNote, /no longer/);
+  assert.ok(favorites.data.every(item => !('studentId' in item)));
+  assert.deepEqual((await api('/favorites/swiggy', {}, 'b')).data, []);
+  assert.equal((await api(`/favorites/swiggy/${restaurantSaved.data.id}`, { method: 'DELETE' }, 'b')).status, 404);
+  assert.deepEqual((await api('/favorites', {}, 'a')).data, surplusBefore.data);
+
+  assert.equal((await api(`/favorites/swiggy/${restaurantSaved.data.id}`, { method: 'DELETE' }, 'a')).status, 200);
+  assert.equal((await api(`/favorites/swiggy/${dishSaved.data.id}`, { method: 'DELETE' }, 'a')).status, 200);
+  assert.equal((await api(`/favorites/swiggy/${closedDish.data.id}`, { method: 'DELETE' }, 'a')).status, 200);
+  assert.equal((await api('/favorites/swiggy/removed-swiggy-favorite-test', { method: 'DELETE' }, 'a')).status, 200);
 });
 
 test('new BatchBite meals appear in both catalogs, can be saved, ordered solo and grouped', async () => {

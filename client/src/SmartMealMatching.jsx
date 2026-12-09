@@ -24,19 +24,43 @@ function initialPreferences(profile) {
   };
 }
 
-export default function SmartMealMatching({ api, token, profile }) {
+export default function SmartMealMatching({
+  api,
+  token,
+  profile,
+  swiggyFavorites = [],
+  onToggleSwiggyFavorite = () => {}
+}) {
   const [preferences, setPreferences] = useState(() => initialPreferences(profile));
   const [recommendations, setRecommendations] = useState(null);
+  const [swiggyQuery, setSwiggyQuery] = useState('');
+  const [swiggyRestaurants, setSwiggyRestaurants] = useState([]);
+  const [swiggyRecommendations, setSwiggyRecommendations] = useState([]);
+  const [swiggyRestaurantId, setSwiggyRestaurantId] = useState('');
+  const [swiggyMode, setSwiggyMode] = useState('');
+  const [swiggyError, setSwiggyError] = useState('');
+  const [swiggyMenuHasMore, setSwiggyMenuHasMore] = useState(false);
   const [notices, setNotices] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  function update(field, value) {
-    setPreferences(current => ({ ...current, [field]: value }));
+  function clearResults() {
+    setRecommendations(null);
+    setSwiggyRestaurants([]);
+    setSwiggyRecommendations([]);
+    setSwiggyRestaurantId('');
+    setSwiggyError('');
+    setSwiggyMenuHasMore(false);
+    setNotices([]);
+    setError('');
   }
 
-  async function findMeals(event) {
-    event.preventDefault();
+  function update(field, value) {
+    setPreferences(current => ({ ...current, [field]: value }));
+    clearResults();
+  }
+
+  async function requestRecommendations(selectedRestaurantId = '') {
     setBusy(true);
     setError('');
     setRecommendations(null);
@@ -44,9 +68,17 @@ export default function SmartMealMatching({ api, token, profile }) {
     try {
       const result = await fetchSmartMeals(api, token, {
         ...preferences,
-        customBudget: preferences.budgetBand === 'custom' ? Number(preferences.customBudget) : null
+        customBudget: preferences.budgetBand === 'custom' ? Number(preferences.customBudget) : null,
+        swiggyQuery,
+        ...(selectedRestaurantId ? { swiggyRestaurantId: selectedRestaurantId } : {})
       });
-      setRecommendations(result.recommendations);
+      setRecommendations(result.recommendations || []);
+      setSwiggyRestaurants(result.swiggyRestaurants || []);
+      setSwiggyRecommendations(result.swiggyRecommendations || []);
+      setSwiggyRestaurantId(selectedRestaurantId);
+      setSwiggyMode(result.swiggyMode || '');
+      setSwiggyError(result.swiggyError || '');
+      setSwiggyMenuHasMore(Boolean(result.swiggyMenuHasMore));
       setNotices(result.notices || []);
     } catch (requestError) {
       setError(requestError.message);
@@ -55,12 +87,45 @@ export default function SmartMealMatching({ api, token, profile }) {
     }
   }
 
+  function findMeals(event) {
+    event.preventDefault();
+    requestRecommendations();
+  }
+
+  function toggleRestaurantFavorite(restaurant) {
+    const saved = swiggyFavorites.find(favorite =>
+      favorite.itemType === 'restaurant' && favorite.restaurantId === restaurant.id
+    );
+    onToggleSwiggyFavorite(saved || {
+      type: 'restaurant',
+      restaurantId: restaurant.id,
+      name: restaurant.name
+    });
+  }
+
+  function toggleDishFavorite(meal) {
+    const saved = swiggyFavorites.find(favorite =>
+      favorite.itemType === 'dish' &&
+      favorite.restaurantId === meal.swiggyRestaurantId &&
+      favorite.swiggyItemId === meal.swiggyItemId
+    );
+    onToggleSwiggyFavorite(saved || {
+      type: 'dish',
+      restaurantId: meal.swiggyRestaurantId,
+      swiggyItemId: meal.swiggyItemId,
+      name: meal.name,
+      restaurantName: meal.restaurant
+    });
+  }
+
+  const favoriteRestaurants = swiggyFavorites;
+
   return (
     <main className="page-main smart-meal-page">
       <header className="smart-meal-heading">
         <span className="section-kicker"><Sparkles size={14} /> PERSONALIZED PICKS</span>
         <h1>Find Your Perfect Meal</h1>
-        <p>Tell us what you’re looking for. Clear, explainable matches use current CampusBite offers and availability.</p>
+        <p>Compare CampusBite surplus meals with dishes from open Swiggy Food restaurant listings. Preference matches use only information the providers supply.</p>
       </header>
 
       <form className="smart-meal-form" onSubmit={findMeals}>
@@ -123,16 +188,30 @@ export default function SmartMealMatching({ api, token, profile }) {
             <option value="discounts">Meals with discounts</option>
           </select>
         </label>
+        <label>
+          Swiggy restaurant or cuisine (optional)
+          <input
+            type="search"
+            maxLength="120"
+            placeholder="e.g. dosa, Campus Spice Kitchen"
+            value={swiggyQuery}
+            onChange={event => {
+              setSwiggyQuery(event.target.value);
+              clearResults();
+            }}
+          />
+        </label>
         <button className="btn-primary smart-meal-submit" type="submit" disabled={busy}>
           <Sparkles size={16} /> {busy ? 'Finding your matches…' : 'Find My Perfect Meal'}
         </button>
       </form>
 
       {error && <p className="smart-meal-error" role="alert">{error}</p>}
-      {busy && <p className="smart-meal-status" role="status">Checking current offers and stock…</p>}
+      {busy && <p className="smart-meal-status" role="status">Checking CampusBite offers and Swiggy restaurant/menu availability…</p>}
       {notices.map(notice => <p className="smart-meal-notice" key={notice}>{notice}</p>)}
 
-      {recommendations !== null && recommendations.length === 0 && !busy && (
+      {recommendations !== null && recommendations.length === 0 &&
+        swiggyRecommendations.length === 0 && swiggyRestaurants.length === 0 && !busy && (
         <div className="smart-meal-empty">
           <span>🍽️</span>
           <h2>No matching meals right now</h2>
@@ -148,7 +227,7 @@ export default function SmartMealMatching({ api, token, profile }) {
           </div>
           <div className="smart-meal-grid">
             {recommendations.map(({ meal, price, discountAmount, discountPercent, matchScore, reasons, cuisineUnknown, dietaryUnknown }) => (
-              <article className="smart-meal-card" key={meal.id}>
+              <article className="smart-meal-card" key={`campusbite:${meal.id}`}>
                 <div className="smart-meal-image">
                   {meal.image
                     ? <img src={meal.image} alt={meal.name} onError={fallbackFoodImage} />
@@ -156,6 +235,7 @@ export default function SmartMealMatching({ api, token, profile }) {
                   <span className="smart-meal-score">{matchScore}% match</span>
                 </div>
                 <div className="smart-meal-card-content">
+                  <span className="smart-meal-provider-label">CAMPUSBITE SURPLUS</span>
                   <div className="smart-meal-restaurant"><MapPin size={13} /> {meal.restaurant}</div>
                   <h3>{meal.name}</h3>
                   <div className="smart-meal-price-line">
@@ -175,6 +255,116 @@ export default function SmartMealMatching({ api, token, profile }) {
               </article>
             ))}
           </div>
+        </section>
+      )}
+
+      {recommendations !== null && (
+        <section className="smart-meal-results swiggy-meal-results" aria-live="polite">
+          <div className="smart-meal-results-heading">
+            <div><span className="section-kicker">SWIGGY FOOD DISCOVERY</span><h2>Restaurant picks</h2></div>
+            <span>{swiggyMode === 'mock' ? 'Illustrative mock data' : 'Swiggy Food'}</span>
+          </div>
+          {swiggyMode === 'mock' && <p className="smart-meal-notice">Illustrative mock Swiggy restaurants and menu results—not live Swiggy data.</p>}
+          <p className="smart-meal-source-note">Restaurants are filtered to Swiggy delivery status OPEN. That status does not confirm dine-in availability.</p>
+          {swiggyError && <p className="smart-meal-notice" role="status">{swiggyError}</p>}
+          {swiggyRestaurants.length > 0 && (
+            <div className="smart-meal-grid">
+              {swiggyRestaurants.map(restaurant => {
+                const saved = favoriteRestaurants.find(favorite =>
+                  favorite.itemType === 'restaurant' && favorite.restaurantId === restaurant.id
+                );
+                return (
+                  <article className="smart-meal-card swiggy-restaurant-card" key={restaurant.id}>
+                    <div className="smart-meal-image">
+                      {restaurant.imageUrl
+                        ? <img src={restaurant.imageUrl} alt={restaurant.name} onError={fallbackFoodImage} />
+                        : <div className="smart-meal-image-placeholder">🍽️</div>}
+                      <span className="smart-meal-score">Delivery OPEN</span>
+                    </div>
+                    <div className="smart-meal-card-content">
+                      <span className="smart-meal-provider-label">SWIGGY FOOD · {swiggyMode === 'mock' ? 'MOCK' : 'LISTING'}</span>
+                      <h3>{restaurant.name}</h3>
+                      <p className="smart-meal-stock">{restaurant.cuisines.join(', ') || 'Cuisine not provided'}{restaurant.areaName ? ` · ${restaurant.areaName}` : ''}</p>
+                      <p className="smart-meal-stock">
+                        {restaurant.avgRating !== undefined ? `★ ${restaurant.avgRating}${restaurant.totalRatings ? ` (${restaurant.totalRatings})` : ''} · ` : ''}
+                        {restaurant.costForTwo || ''}
+                        {restaurant.distanceKm !== undefined ? ` · ${restaurant.distanceKm} km` : ''}
+                      </p>
+                      {restaurant.deliveryTimeRange && <p className="smart-meal-stock">{restaurant.deliveryTimeRange} delivery listing</p>}
+                      <div className="smart-meal-actions">
+                        <button className="btn-primary" type="button" disabled={busy} onClick={() => requestRecommendations(restaurant.id)}>
+                          {swiggyRestaurantId === restaurant.id ? 'Refresh dishes' : 'See available dishes'}
+                        </button>
+                        <button
+                          className={'smart-meal-favorite'+(saved?' saved':'')}
+                          type="button"
+                          aria-label={saved ? 'Remove restaurant from favorites' : 'Save restaurant to favorites'}
+                          aria-pressed={Boolean(saved)}
+                          onClick={() => toggleRestaurantFavorite(restaurant)}
+                        >
+                          <Heart size={16} fill={saved?'currentColor':'none'} />
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+
+          {swiggyRecommendations.length > 0 && (
+            <>
+              <div className="smart-meal-results-heading swiggy-dish-heading">
+                <div><span className="section-kicker">AVAILABLE MENU ITEMS</span><h2>{swiggyRestaurants.find(item => item.id === swiggyRestaurantId)?.name || 'Selected restaurant'}</h2></div>
+                <span>{swiggyRecommendations.length} available {swiggyRecommendations.length === 1 ? 'dish' : 'dishes'}</span>
+              </div>
+              {swiggyMenuHasMore && <p className="smart-meal-source-note">More restaurant menu categories are available; these matches use the returned menu page.</p>}
+              <div className="smart-meal-grid">
+                {swiggyRecommendations.map(({ meal, price, matchScore, reasons, cuisineUnknown, dietaryUnknown }) => {
+                  const saved = favoriteRestaurants.find(favorite =>
+                    favorite.itemType === 'dish' &&
+                    favorite.restaurantId === meal.swiggyRestaurantId &&
+                    favorite.swiggyItemId === meal.swiggyItemId
+                  );
+                  return (
+                    <article className="smart-meal-card swiggy-dish-card" key={meal.id}>
+                      <div className="smart-meal-image">
+                        {meal.image
+                          ? <img src={meal.image} alt={meal.name} onError={fallbackFoodImage} />
+                          : <div className="smart-meal-image-placeholder">🍽️</div>}
+                        <span className="smart-meal-score">{matchScore}% match</span>
+                      </div>
+                      <div className="smart-meal-card-content">
+                        <span className="smart-meal-provider-label">SWIGGY FOOD · {swiggyMode === 'mock' ? 'ILLUSTRATIVE MOCK' : 'MENU'}</span>
+                        <div className="smart-meal-restaurant"><MapPin size={13} /> {meal.restaurant}</div>
+                        <h3>{meal.name}</h3>
+                        <div className="smart-meal-price-line"><strong>₹{price}</strong></div>
+                        <p className="smart-meal-stock">{meal.available} in Swiggy menu stock</p>
+                        <div className="smart-meal-reasons">
+                          <b>Why it fits</b>
+                          <ul>{reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
+                          {cuisineUnknown && <small>Dish-level cuisine isn’t provided.</small>}
+                          {dietaryUnknown && <small>Nutrition/dietary details aren’t provided by Swiggy.</small>}
+                        </div>
+                        <button
+                          className={'smart-meal-favorite'+(saved?' saved':'')}
+                          type="button"
+                          aria-label={saved ? 'Remove dish from favorites' : 'Save dish to favorites'}
+                          aria-pressed={Boolean(saved)}
+                          onClick={() => toggleDishFavorite(meal)}
+                        >
+                          <Heart size={16} fill={saved?'currentColor':'none'} /> {saved ? 'Saved' : 'Save dish'}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </>
+          )}
+          {swiggyRestaurantId && swiggyRecommendations.length === 0 && !swiggyError && (
+            <p className="smart-meal-source-note">No currently available Swiggy dishes matched these preferences in the returned menu page.</p>
+          )}
         </section>
       )}
     </main>

@@ -60,7 +60,9 @@ The UI clearly labels mock restaurant, menu, availability, pricing and cart data
 
 ### Smart Meal Matching
 
-Open **Smart Meals** while signed in to rank currently available meals by budget, food preference, cuisine, dietary preference and recommendation goal. Scores are explainable and use the existing CampusBite offer catalog, availability, discounts and saved favorites; no paid AI service or trained model is used. Cuisine and nutrition labels are not currently present in the catalog, so the interface identifies those preferences as unverified rather than guessing.
+Open **Smart Meals** while signed in to rank currently available CampusBite surplus meals by budget, food preference, cuisine, dietary preference and recommendation goal. The same form also searches Swiggy restaurant listings, filters out restaurants not marked `OPEN` for delivery, and loads menu recommendations after a restaurant is selected. Swiggy dish recommendations use returned menu IDs, prices and stock; vegetarian preferences require an explicit vegetarian classification. Missing nutrition, ingredient, allergen and dish-level cuisine data is not inferred. Surplus and Swiggy results are shown separately, and mock Swiggy results are labeled illustrative. Current mock/live transport limits still apply: no live Swiggy discovery is enabled.
+
+Students can save Swiggy restaurants and dishes from Smart Meals. These favorites are stored per CampusBite student alongside—but separately from—the existing surplus offer favorites, appear in Home's **Saved** filter, and are refreshed against current discovery results when available. Removed or unavailable Swiggy items remain identifiable and are shown with an unavailable or unverified status rather than silently deleted.
 
 ## API
 
@@ -94,9 +96,12 @@ Base URL: `http://localhost:4000/api`. JSON request/response bodies. Apart from 
 | GET | `/sessions/:id/participants` | Session participant list |
 | POST | `/sessions/:id/reserve` | Simulated reservation confirmation |
 | GET | `/recommendations?budget=150&preference=Veg` | Transparent rule-based meal suggestions |
-| POST | `/smart-meals/recommend` | Rank available meals for the signed-in student's preferences |
+| POST | `/smart-meals/recommend` | Return CampusBite surplus recommendations plus separate open Swiggy restaurants and (after selection) menu recommendations |
 | GET | `/favorites` | Read the current account's saved offers |
 | POST/DELETE | `/favorites/:offerId` | Save or remove an offer |
+| GET | `/favorites/swiggy` | Read the signed-in student's Swiggy restaurant/dish favorites and refresh their availability |
+| POST | `/favorites/swiggy` | Save a validated Swiggy restaurant or dish from discovery |
+| DELETE | `/favorites/swiggy/:favoriteId` | Remove the signed-in student's Swiggy favorite |
 | GET | `/connections` | Read saved Food Buddy connections |
 | GET | `/swiggy/status` | Read mock/live MCP foundation status |
 | GET | `/swiggy/tools` | Discover tools currently advertised by the configured MCP transport |
@@ -142,7 +147,7 @@ From the project root, run:
 npm --prefix server test
 ```
 
-The integration tests start isolated API processes with temporary JSON stores and cover account/profile access, favorites, recommendations, stock races, individual ordering, group tiers/finalization/payments/cancellation, Swiggy group membership and organizer-only cart preparation, Food Buddy membership and waitlist promotion, reservations, and authorization.
+The integration tests start isolated API processes with temporary JSON stores and cover account/profile access, surplus and Swiggy favorites, recommendation scoring and unavailable-item filtering, missing nutrition metadata, stock races, individual ordering, group tiers/finalization/payments/cancellation, Swiggy group membership and organizer-only cart preparation, Food Buddy membership and waitlist promotion, reservations, and authorization.
 
 ## Architecture and Swiggy discovery
 

@@ -153,7 +153,12 @@ app.use('/api/batchbite/swiggy', auth, createSwiggyBatchbiteRouter({
   logger: swiggyLogger
 }));
 app.use('/api/batchbite', auth, batchbiteRouter);
-app.use('/api/smart-meals', auth, createSmartMealRouter({ getAvailableMeals: offerAvailability }));
+app.use('/api/smart-meals', auth, createSmartMealRouter({
+  getAvailableMeals: offerAvailability,
+  foodDiscovery,
+  restaurantService,
+  menuService
+}));
 app.use('/api/swiggy/oauth/callback', createSwiggyOAuthCallbackRouter({
   oauthService: swiggyOAuthService,
   logger: swiggyLogger
@@ -342,8 +347,214 @@ app.patch('/api/orders/:id/status', async (req, res, next) => {
     if (result.error) return fail(res, ...result.error); res.json(result);
   } catch (error) { next(error); }
 });
+function publicSwiggyFavorite(favorite) {
+  const { studentId, ...visible } = favorite;
+  return visible;
+}
+
+async function refreshSwiggyFavorite(favorite, studentId) {
+  const unknown = {
+    ...publicSwiggyFavorite(favorite),
+    availability: 'unknown',
+    availabilityStatus: null,
+    availabilityNote: 'Current Swiggy availability could not be verified.'
+  };
+  try {
+    if (favorite.itemType === 'restaurant') {
+      const result = await restaurantService.list(studentId, { query: favorite.name });
+      const restaurant = result.restaurants.find(item => item.id === favorite.restaurantId);
+      if (!restaurant) {
+        return {
+          ...unknown,
+          availability: 'unavailable',
+          availabilityNote: 'This restaurant is no longer in the current Swiggy search results.'
+        };
+      }
+      const status = restaurant.availabilityStatus;
+      return {
+        ...publicSwiggyFavorite(favorite),
+        availability: status === 'OPEN' ? 'available'
+          : status === 'CLOSED' || status === 'UNAVAILABLE' ? 'unavailable'
+            : 'unknown',
+        availabilityStatus: typeof status === 'string' ? status : null,
+        availabilityNote: status === 'OPEN'
+          ? ''
+          : status === 'CLOSED' || status === 'UNAVAILABLE'
+            ? 'This restaurant is not currently open for Swiggy delivery.'
+            : 'Current Swiggy availability could not be verified.'
+      };
+    }
+
+    const result = await menuService.search(studentId, {
+      query: favorite.name,
+      restaurantId: favorite.restaurantId
+    });
+    const item = result.items.find(candidate =>
+      candidate.menu_item_id === favorite.swiggyItemId &&
+      candidate.restaurant_id === favorite.restaurantId
+    );
+    if (!item) {
+      return {
+        ...unknown,
+        availability: 'unavailable',
+        availabilityNote: 'This dish is no longer in the current Swiggy search results.'
+      };
+    }
+    const inStock = typeof item.inStock === 'number' && Number.isFinite(item.inStock)
+      ? item.inStock
+      : null;
+    return {
+      ...publicSwiggyFavorite(favorite),
+      availability: inStock === null ? 'unknown' : inStock > 0 ? 'available' : 'unavailable',
+      availabilityStatus: null,
+      ...(typeof item.price === 'number' && Number.isFinite(item.price)
+        ? { currentPrice: item.price }
+        : {}),
+      ...(typeof item.imageUrl === 'string' ? { currentImageUrl: item.imageUrl } : {}),
+      availabilityNote: inStock === null
+        ? 'Current dish availability could not be verified.'
+        : inStock > 0 ? '' : 'This dish is currently out of stock.'
+    };
+  } catch (error) {
+    if (isExpectedSwiggyDiscoveryError(error)) return unknown;
+    throw error;
+  }
+}
+
+function isExpectedSwiggyDiscoveryError(error) {
+  return [400, 404, 409, 502, 503].includes(error.status);
+}
+
+app.get('/api/favorites/swiggy', async (req, res, next) => {
+  try {
+    const favorites = await inspectDb(db => db.favorites.filter(f =>
+      f.studentId === req.user.id && f.providerType === 'swiggy'
+    ));
+    const current = [];
+    for (const favorite of favorites) {
+      current.push(await refreshSwiggyFavorite(favorite, req.user.id));
+    }
+    res.json(current);
+  } catch (error) { next(error); }
+});
+app.post('/api/favorites/swiggy', async (req, res, next) => {
+  try {
+    const type = req.body?.type;
+    const restaurantId = clean(req.body?.restaurantId);
+    const name = clean(req.body?.name);
+    if (!['restaurant', 'dish'].includes(type) ||
+        !restaurantId || restaurantId.length > 200 ||
+        name.length < 1 || name.length > 150) {
+      return fail(res, 400, 'Provide a restaurant or dish from Swiggy discovery.');
+    }
+
+    let record;
+    if (type === 'restaurant') {
+      const result = await restaurantService.list(req.user.id, { query: name });
+      const restaurant = result.restaurants.find(item => item.id === restaurantId);
+      if (!restaurant) return fail(res, 404, 'This restaurant is no longer in the current Swiggy search results.');
+      record = {
+        id: id('swiggy-favorite'),
+        studentId: req.user.id,
+        providerType: 'swiggy',
+        itemType: 'restaurant',
+        restaurantId: restaurant.id,
+        swiggyItemId: null,
+        name: restaurant.name,
+        restaurantName: restaurant.name,
+        availabilityStatus: typeof restaurant.availabilityStatus === 'string'
+          ? restaurant.availabilityStatus
+          : null,
+        restaurantDetails: {
+          cuisines: Array.isArray(restaurant.cuisines) ? restaurant.cuisines.slice(0, 12) : [],
+          ...(Number.isFinite(restaurant.avgRating) ? { avgRating: restaurant.avgRating } : {}),
+          ...(typeof restaurant.totalRatings === 'string' ? { totalRatings: restaurant.totalRatings.slice(0, 40) } : {}),
+          ...(typeof restaurant.areaName === 'string' ? { areaName: restaurant.areaName.slice(0, 100) } : {}),
+          ...(typeof restaurant.imageUrl === 'string' && /^https?:\/\//i.test(restaurant.imageUrl)
+            ? { imageUrl: restaurant.imageUrl.slice(0, 1000) }
+            : {})
+        },
+        sourceMode: swiggyConfig.mode,
+        createdAt: new Date().toISOString()
+      };
+    } else {
+      const swiggyItemId = clean(req.body?.swiggyItemId);
+      if (!swiggyItemId || swiggyItemId.length > 200) return fail(res, 400, 'Provide the Swiggy dish ID.');
+      const result = await menuService.search(req.user.id, { query: name, restaurantId });
+      const item = result.items.find(candidate =>
+        candidate.menu_item_id === swiggyItemId &&
+        candidate.restaurant_id === restaurantId
+      );
+      if (!item) return fail(res, 404, 'This dish is no longer in the current Swiggy search results.');
+      record = {
+        id: id('swiggy-favorite'),
+        studentId: req.user.id,
+        providerType: 'swiggy',
+        itemType: 'dish',
+        restaurantId,
+        swiggyItemId: item.menu_item_id,
+        name: item.name,
+        restaurantName: typeof item.restaurant_name === 'string'
+          ? item.restaurant_name
+          : clean(req.body?.restaurantName),
+        ...(typeof item.price === 'number' && Number.isFinite(item.price)
+          ? { price: item.price }
+          : {}),
+        ...(typeof item.inStock === 'number' && Number.isFinite(item.inStock)
+          ? { lastKnownStock: item.inStock }
+          : {}),
+        ...(typeof item.imageUrl === 'string' && /^https?:\/\//i.test(item.imageUrl)
+          ? { imageUrl: item.imageUrl.slice(0, 1000) }
+          : {}),
+        sourceMode: swiggyConfig.mode,
+        createdAt: new Date().toISOString()
+      };
+    }
+
+    const saved = await transact(db => {
+      const existing = db.favorites.find(favorite =>
+        favorite.studentId === req.user.id &&
+        favorite.providerType === 'swiggy' &&
+        favorite.itemType === record.itemType &&
+        favorite.restaurantId === record.restaurantId &&
+        favorite.swiggyItemId === record.swiggyItemId
+      );
+      if (existing) return { favorite: existing, duplicate: true };
+      db.favorites.push(record);
+      return { favorite: record, duplicate: false };
+    });
+    const favorite = publicSwiggyFavorite(saved.favorite);
+    const availability = favorite.itemType === 'restaurant'
+      ? favorite.availabilityStatus === 'OPEN' ? 'available'
+        : favorite.availabilityStatus === 'CLOSED' || favorite.availabilityStatus === 'UNAVAILABLE'
+          ? 'unavailable'
+          : 'unknown'
+      : typeof favorite.lastKnownStock === 'number'
+        ? favorite.lastKnownStock > 0 ? 'available' : 'unavailable'
+        : 'unknown';
+    res.status(saved.duplicate ? 200 : 201).json({ ...favorite, availability });
+  } catch (error) {
+    handleFoodDiscoveryError(error, res, next);
+  }
+});
+app.delete('/api/favorites/swiggy/:favoriteId', async (req, res, next) => {
+  try {
+    const removed = await transact(db => {
+      const index = db.favorites.findIndex(favorite =>
+        favorite.id === req.params.favoriteId &&
+        favorite.studentId === req.user.id &&
+        favorite.providerType === 'swiggy'
+      );
+      if (index < 0) return false;
+      db.favorites.splice(index, 1);
+      return true;
+    });
+    if (!removed) return fail(res, 404, 'Swiggy favorite not found.');
+    res.json({ id: req.params.favoriteId, saved: false });
+  } catch (error) { next(error); }
+});
 app.get('/api/favorites', async (req, res, next) => {
-  try { res.json(await inspectDb(db => db.favorites.filter(f => f.studentId === req.user.id).map(f => f.offerId))); } catch (error) { next(error); }
+  try { res.json(await inspectDb(db => db.favorites.filter(f => f.studentId === req.user.id && f.offerId).map(f => f.offerId))); } catch (error) { next(error); }
 });
 app.post('/api/favorites/:offerId', async (req, res, next) => {
   try {

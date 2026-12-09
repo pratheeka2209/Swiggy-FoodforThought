@@ -250,6 +250,7 @@ test('organizer departure cancels group and cancellation releases stock', async 
 test('Food Buddy creation, duplicate protection, waitlist promotion, closure and ownership', async () => {
   const made = await post('/sessions', { title: 'Dinner together', restaurant: 'Public Cafe', cuisine: 'Italian', budget: 100, capacity: 2, time: 'Today' }, 'a');
   assert.equal(made.status, 201); const session = made.data;
+  assert.equal(session.providerType, 'manual');
   assert.equal((await post(`/sessions/${session.id}/join`, {}, 'b')).status, 200);
   assert.equal((await post(`/sessions/${session.id}/join`, {}, 'b')).status, 409);
   const waiting = await post(`/sessions/${session.id}/join`, {}, 'c'); assert.equal(waiting.data.waitlisted, true);
@@ -262,6 +263,65 @@ test('Food Buddy creation, duplicate protection, waitlist promotion, closure and
   assert.equal((await post(`/sessions/${session.id}/join`, {}, 'b')).status, 409);
   assert.equal((await post(`/sessions/${session.id}/cancel`, {}, 'a')).status, 409);
   assert.equal((await post('/sessions', { title: 'x', restaurant: '', capacity: 1, budget: -1 }, 'a')).status, 400);
+});
+
+test('Food Buddy accepts validated Swiggy listings without exposing private student data', async () => {
+  const search = await api('/restaurants?q=Campus%20Spice%20Kitchen', {}, 'a');
+  assert.equal(search.status, 200);
+  const restaurant = search.data.find(item => item.id === 'mock-rest-spice');
+  assert.equal(restaurant.availabilityStatus, 'OPEN');
+
+  const created = await post('/sessions', {
+    title: 'Dinner at a Swiggy listing',
+    restaurant: restaurant.name,
+    providerType: 'swiggy',
+    swiggyRestaurantId: restaurant.id,
+    restaurantDetails: { accessToken: 'must-not-be-stored', addressId: 'private-address' },
+    budget: 250,
+    capacity: 4
+  }, 'a');
+  assert.equal(created.status, 201);
+  assert.equal(created.data.providerType, 'swiggy');
+  assert.equal(created.data.swiggyRestaurantId, restaurant.id);
+  assert.equal(created.data.restaurantDetails.name, restaurant.name);
+  assert.deepEqual(created.data.restaurantDetails.cuisines, restaurant.cuisines);
+  assert.equal(created.data.restaurantSourceMode, 'mock');
+  assert.equal('accessToken' in created.data.restaurantDetails, false);
+  assert.equal('addressId' in created.data.restaurantDetails, false);
+
+  const otherStudentView = (await api('/sessions', {}, 'b')).data.find(item => item.id === created.data.id);
+  assert.equal(otherStudentView.providerType, 'swiggy');
+  assert.equal(otherStudentView.restaurantDetails.name, restaurant.name);
+  assert.equal(otherStudentView.viewerHost, false);
+  for (const privateField of ['hostId', 'memberIds', 'accessToken', 'refreshToken', 'addressId']) {
+    assert.equal(privateField in otherStudentView, false);
+  }
+  assert.equal((await post(`/sessions/${created.data.id}/join`, {}, 'b')).status, 200);
+
+  const closedListing = await post('/sessions', {
+    title: 'Dinner at a closed listing',
+    restaurant: 'Riverstone Dosa Demo',
+    providerType: 'swiggy',
+    swiggyRestaurantId: 'mock-rest-riverstone',
+    budget: 200,
+    capacity: 4
+  }, 'a');
+  assert.equal(closedListing.status, 409);
+
+  const forgedListing = await post('/sessions', {
+    title: 'Dinner at an unknown listing',
+    restaurant: 'Campus Spice Kitchen',
+    providerType: 'swiggy',
+    swiggyRestaurantId: 'not-a-returned-id',
+    budget: 200,
+    capacity: 4
+  }, 'a');
+  assert.equal(forgedListing.status, 400);
+
+  const reservation = await post(`/sessions/${created.data.id}/reserve`, {}, 'a');
+  assert.equal(reservation.status, 201);
+  assert.equal(reservation.data.simulated, true);
+  assert.match(reservation.data.message, /no restaurant booking/);
 });
 
 test('table cancellation, participant privacy, connections and simulated reservation disclosure', async () => {

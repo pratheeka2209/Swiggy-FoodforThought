@@ -18,6 +18,7 @@ const TABLE_IMAGES={
 };
 const DEPTS=['Computer Science','Mechanical','Civil','Electronics','Chemical','Biotechnology','MBA','Law','Design'];
 const tableImage=session=>{
+  if(session.restaurantDetails?.imageUrl)return session.restaurantDetails.imageUrl;
   const cuisine=(session.cuisine||'').toLowerCase();
   if(cuisine.includes('south'))return TABLE_IMAGES.south;
   if(cuisine.includes('italian'))return TABLE_IMAGES.italian;
@@ -83,9 +84,9 @@ export default function FoodBuddy({profile,notify,token}){
   const discover=useMemo(()=>{
     const filtered=visible.filter(s=>{
       const q=query.trim().toLowerCase();
-      const searchable=[s.title,s.restaurant,s.cuisine,s.tag,s.department,s.host,...(s.interests||[])].filter(Boolean).join(' ').toLowerCase();
+      const searchable=[s.title,s.restaurant,s.cuisine,...(s.restaurantDetails?.cuisines||[]),s.tag,s.department,s.host,...(s.interests||[])].filter(Boolean).join(' ').toLowerCase();
       const matchQ=searchable.includes(q);
-      const matchC=cuisineFilter==='All'||s.cuisine===cuisineFilter;
+      const matchC=cuisineFilter==='All'||s.cuisine===cuisineFilter||(s.restaurantDetails?.cuisines||[]).includes(cuisineFilter);
       const matchInterest=!interestFilter||(s.interests||[]).includes(interestFilter);
       const date=(s.date||s.time||'').toLowerCase();
       const matchDate=dateFilter==='All dates'||date.startsWith(dateFilter.toLowerCase());
@@ -253,7 +254,7 @@ export default function FoodBuddy({profile,notify,token}){
 
       {msg&&<div className="fb-alert">{msg}<button onClick={()=>setMsg('')}><X size={14}/></button></div>}
 
-      {modal==='create'&&<FBModal onClose={()=>setModal('')}><CreateTableForm onCreate={createTable} busy={busy} initialTitle={connectionToInvite?`Dinner again with ${connectionToInvite}`:''} onClose={()=>setModal('')}/></FBModal>}
+      {modal==='create'&&<FBModal onClose={()=>setModal('')}><CreateTableForm onCreate={createTable} busy={busy} token={token} initialTitle={connectionToInvite?`Dinner again with ${connectionToInvite}`:''} onClose={()=>setModal('')}/></FBModal>}
     </main>
   );
 }
@@ -264,6 +265,7 @@ function TableCard({session:s,joined,waitlisted,onJoin,onLeave,onClose,onCancel,
   const cancelled=s.status==='cancelled';
   const closed=s.status==='closed';
   const availSeats=s.capacity-s.people;
+  const restaurantCuisine=(s.restaurantDetails?.cuisines||[]).join(', ')||s.cuisine;
 
   return(
     <article className={'fb-card'+(cancelled?' fb-card-cancelled':'')+(suggested?' fb-card-suggested':'')}>
@@ -273,7 +275,7 @@ function TableCard({session:s,joined,waitlisted,onJoin,onLeave,onClose,onCancel,
       <div className="fb-card-photo">
         <img src={tableImage(s)} alt={`${s.cuisine||'Campus'} food near ${s.restaurant}`} loading="lazy" onError={fallbackFoodImage}/>
         <div className="fb-card-photo-shade"/>
-        <span className="fb-photo-cuisine"><Utensils size={12}/>{s.cuisine||'Any cuisine'}</span>
+        <span className="fb-photo-cuisine"><Utensils size={12}/>{restaurantCuisine||'Any cuisine'}</span>
         <span className="fb-photo-seats"><Users size={12}/>{s.people} going</span>
         <span className="fb-photo-emoji">{s.emoji||'🍽️'}</span>
       </div>
@@ -283,10 +285,18 @@ function TableCard({session:s,joined,waitlisted,onJoin,onLeave,onClose,onCancel,
       </div>
       <h3 className="fb-card-title">{s.title}</h3>
       {isHost&&<span className="fb-host-badge">You're hosting</span>}
+      {s.providerType==='swiggy'&&<div className="fb-swiggy-source">
+        <b>{s.restaurantSourceMode==='mock'?'Illustrative mock Swiggy listing':'Swiggy Food restaurant listing'}</b>
+        {s.restaurantDetails?.areaName&&<span> · {s.restaurantDetails.areaName}</span>}
+        {s.restaurantDetails?.avgRating!==undefined&&<span> · ★ {s.restaurantDetails.avgRating}</span>}
+        {s.restaurantDetails?.costForTwo&&<span> · {s.restaurantDetails.costForTwo}</span>}
+        {s.restaurantDetails?.availabilityStatus&&<span> · Swiggy delivery status: {s.restaurantDetails.availabilityStatus}</span>}
+        <div>Delivery status does not confirm dine-in availability or a reservation.</div>
+      </div>}
       <div className="fb-card-meta">
         <span><Icon as={MapPin} size={13}/>{s.restaurant}</span>
         <span><Icon as={CalendarDays} size={13}/>{s.date||s.time}</span>
-        <span><Icon as={Utensils} size={13}/>{s.cuisine}</span>
+        <span><Icon as={Utensils} size={13}/>{restaurantCuisine}</span>
         <span><Icon as={Users} size={13}/>{s.people} / {s.capacity} students</span>
       </div>
       <div className="fb-card-tags">
@@ -334,12 +344,53 @@ function FBModal({children,onClose}){
   );
 }
 
-function CreateTableForm({onCreate,busy,initialTitle}){
-  const [form,setForm]=useState({title:initialTitle||'',restaurant:'',cuisine:'North Indian',budget:150,date:'Today · 7:30 PM',capacity:5,tag:'Come say hello',department:'',interests:[]});
+function CreateTableForm({onCreate,busy,token,initialTitle}){
+  const [form,setForm]=useState({title:initialTitle||'',restaurant:'',providerType:'manual',swiggyRestaurantId:'',cuisine:'North Indian',budget:150,date:'Today · 7:30 PM',capacity:5,tag:'Come say hello',department:'',interests:[]});
   const [step,setStep]=useState(1);
+  const [restaurantSource,setRestaurantSource]=useState('manual');
+  const [manualRestaurant,setManualRestaurant]=useState('');
+  const [restaurantQuery,setRestaurantQuery]=useState('');
+  const [restaurantResults,setRestaurantResults]=useState([]);
+  const [selectedRestaurant,setSelectedRestaurant]=useState(null);
+  const [restaurantMode,setRestaurantMode]=useState('');
+  const [restaurantSearchError,setRestaurantSearchError]=useState('');
+  const [searchingRestaurants,setSearchingRestaurants]=useState(false);
   const set=k=>v=>setForm(f=>({...f,[k]:v}));
   const toggleInterest=i=>setForm(f=>({...f,interests:f.interests.includes(i)?f.interests.filter(x=>x!==i):[...f.interests,i]}));
-  const detailsValid=form.title.trim().length>=3&&form.title.trim().length<=100&&form.restaurant.trim().length>=3&&form.restaurant.trim().length<=150&&Number.isFinite(Number(form.budget))&&Number(form.budget)>=1&&Number(form.budget)<=100000;
+  const changeRestaurantSource=source=>{
+    if(source==='swiggy'&&restaurantSource==='manual')setManualRestaurant(form.restaurant);
+    setRestaurantSource(source);
+    setRestaurantSearchError('');
+    setSelectedRestaurant(null);
+    if(source==='manual')setForm(f=>({...f,restaurant:manualRestaurant,providerType:'manual',swiggyRestaurantId:''}));
+    else setForm(f=>({...f,restaurant:'',providerType:'swiggy',swiggyRestaurantId:''}));
+  };
+  const searchRestaurants=async event=>{
+    event?.preventDefault();
+    const query=restaurantQuery.trim();
+    if(!query)return;
+    setSearchingRestaurants(true);
+    setRestaurantSearchError('');
+    try{
+      const response=await fetch(`${API}/restaurants?q=${encodeURIComponent(query)}`,{headers:{Authorization:`Bearer ${token}`}});
+      const data=await response.json();
+      if(!response.ok)throw new Error(data.error||'Restaurant search is unavailable.');
+      setRestaurantResults(Array.isArray(data)?data:[]);
+      setRestaurantMode(response.headers.get('x-campusbite-food-mode')||'unknown');
+    }catch(error){
+      setRestaurantResults([]);
+      setRestaurantSearchError(error.message||'Restaurant search is unavailable.');
+    }finally{setSearchingRestaurants(false);}
+  };
+  const selectRestaurant=restaurant=>{
+    setSelectedRestaurant(restaurant);
+    setForm(f=>({...f,restaurant:restaurant.name,providerType:'swiggy',swiggyRestaurantId:restaurant.id}));
+  };
+  const detailsValid=form.title.trim().length>=3&&form.title.trim().length<=100&&
+    (restaurantSource==='swiggy'
+      ? selectedRestaurant?.availabilityStatus==='OPEN'&&typeof selectedRestaurant.id==='string'
+      : form.restaurant.trim().length>=3&&form.restaurant.trim().length<=150)&&
+    Number.isFinite(Number(form.budget))&&Number(form.budget)>=1&&Number(form.budget)<=100000;
 
   return(
     <div className="fb-create-form">
@@ -347,7 +398,38 @@ function CreateTableForm({onCreate,busy,initialTitle}){
       <h2>{step===1?'Set up your table':'Add your details'}</h2>
       {step===1&&<>
         <label>Table title<input required minLength="3" maxLength="100" placeholder="e.g. First-year food buddies" value={form.title} onChange={e=>set('title')(e.target.value)}/></label>
-        <label>Public restaurant<input required minLength="3" maxLength="150" placeholder="e.g. Café Mocha, University Road" value={form.restaurant} onChange={e=>set('restaurant')(e.target.value)}/></label>
+        <div className="fb-restaurant-source-toggle" role="group" aria-label="Choose restaurant source">
+          <button type="button" aria-pressed={restaurantSource==='manual'} className={restaurantSource==='manual'?'active':''} onClick={()=>changeRestaurantSource('manual')}>Enter manually</button>
+          <button type="button" aria-pressed={restaurantSource==='swiggy'} className={restaurantSource==='swiggy'?'active':''} onClick={()=>changeRestaurantSource('swiggy')}>Search Swiggy restaurants</button>
+        </div>
+        {restaurantSource==='manual'
+          ? <label>Public restaurant<input required minLength="3" maxLength="150" placeholder="e.g. Café Mocha, University Road" value={form.restaurant} onChange={e=>{setManualRestaurant(e.target.value);setForm(f=>({...f,restaurant:e.target.value,providerType:'manual',swiggyRestaurantId:''}));}}/></label>
+          : <div className="fb-swiggy-restaurant-picker">
+              <p>Search Swiggy Food restaurant listings. They describe delivery discovery, not confirmed dine-in availability or a reservation.</p>
+              <form className="fb-swiggy-search" onSubmit={searchRestaurants}>
+                <input aria-label="Search Swiggy restaurants" placeholder="Search restaurant or cuisine" value={restaurantQuery} onChange={e=>setRestaurantQuery(e.target.value)}/>
+                <button type="submit" className="btn-primary" disabled={searchingRestaurants||!restaurantQuery.trim()}>{searchingRestaurants?'Searching…':<><Search size={14}/> Search</>}</button>
+              </form>
+              {restaurantMode==='mock'&&<div className="fb-swiggy-mock-note">Illustrative mock Swiggy data — these are not live restaurant listings.</div>}
+              {restaurantSearchError&&<div className="fb-swiggy-search-error" role="alert">{restaurantSearchError}</div>}
+              {restaurantResults.length>0&&<div className="fb-swiggy-results" aria-label="Swiggy restaurant search results">
+                {restaurantResults.map(restaurant=>{
+                  const available=restaurant.availabilityStatus==='OPEN'&&typeof restaurant.id==='string';
+                  return <button type="button" key={restaurant.id||restaurant.name} className={'fb-swiggy-result'+(selectedRestaurant?.id===restaurant.id?' selected':'')} onClick={()=>selectRestaurant(restaurant)} disabled={!available}>
+                    {restaurant.imageUrl&&<img src={restaurant.imageUrl} alt="" onError={fallbackFoodImage}/>}
+                    <span className="fb-swiggy-result-info"><b>{restaurant.name}</b><small>{(restaurant.cuisines||[]).join(', ')||'Cuisine not provided'}{restaurant.areaName?` · ${restaurant.areaName}`:''}</small><small>{restaurant.avgRating!==undefined?`★ ${restaurant.avgRating}${restaurant.totalRatings?` (${restaurant.totalRatings})`:''} · `:''}{restaurant.costForTwo||''}{restaurant.distanceKm!==undefined?` · ${restaurant.distanceKm} km`:''}</small><small>Swiggy delivery listing: {restaurant.availabilityStatus||'Status unavailable'}{restaurant.deliveryTimeRange?` · ${restaurant.deliveryTimeRange}`:''}{restaurant.offer?` · ${restaurant.offer}`:''}</small></span>
+                    {!available&&<span className="fb-swiggy-closed">Not selectable</span>}
+                  </button>;
+                })}
+              </div>}
+              {selectedRestaurant&&<div className="fb-swiggy-selected" aria-live="polite">
+                <b>Selected: {selectedRestaurant.name}</b>
+                <span>{(selectedRestaurant.cuisines||[]).join(', ')}{selectedRestaurant.areaName?` · ${selectedRestaurant.areaName}`:''}</span>
+                {restaurantMode==='mock'&&<small>Illustrative mock listing. No live Swiggy service was contacted.</small>}
+                <small>OPEN refers to Swiggy delivery listing status only; it does not confirm dine-in availability or reserve a table.</small>
+                <button type="button" className="fb-link" onClick={()=>{setSelectedRestaurant(null);setForm(f=>({...f,restaurant:'',swiggyRestaurantId:''}));}}>Choose another restaurant</button>
+              </div>}
+            </div>}
         <div className="fb-form-row">
           <label>Cuisine<select value={form.cuisine} onChange={e=>set('cuisine')(e.target.value)}>{CUISINES.filter(c=>c!=='All').map(c=><option key={c}>{c}</option>)}</select></label>
           <label>Budget per person (₹)<input type="number" min="1" max="100000" required value={form.budget} onChange={e=>set('budget')(e.target.value)}/></label>

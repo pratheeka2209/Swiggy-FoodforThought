@@ -54,8 +54,9 @@ The UI clearly labels mock restaurant, menu, availability, pricing and cart data
 
 1. Open Food Buddy and browse or filter open public restaurant tables.
 2. Join a table to see the participant count update. Rejoining is prevented; leave is available from Your Tables.
-3. Use **Start a table** to create an open session with a cuisine, budget, time and capacity.
-4. Tables and connections persist in the API. Reservation simulation is available through the API only; no restaurant booking is placed.
+3. Use **Plan a meal** or **Create table** to create an open session with a cuisine, budget, time and capacity. Choose either the existing manual restaurant entry or search Swiggy Food restaurant listings in the same form.
+4. Swiggy selections are validated by the API against the signed-in student's current search results and stored with their public restaurant details and Swiggy restaurant ID. In mock mode, results and session labels are explicitly illustrative; live discovery remains fail-closed.
+5. Swiggy `OPEN` status refers to Swiggy delivery availability only. It does not confirm dine-in availability or book a table. Reservation simulation remains unchanged and explicitly places no restaurant booking. Food Buddy sessions never store Swiggy tokens or account addresses.
 
 ### Smart Meal Matching
 
@@ -88,7 +89,7 @@ Base URL: `http://localhost:4000/api`. JSON request/response bodies. Apart from 
 | POST | `/groups/:id/confirm` | Compatibility alias that finalizes a group; each member then pays through the BatchBite payment flow |
 | GET | `/orders`, `/orders/:id` | Order history / details |
 | PATCH | `/orders/:id/status` | Simulate an allowed order status change |
-| GET/POST | `/sessions` | Browse / create public dining sessions |
+| GET/POST | `/sessions` | Browse / create public dining sessions; creation accepts optional `providerType` (`manual` by default, or `swiggy` with `swiggyRestaurantId` from `/restaurants`) |
 | POST | `/sessions/:id/join`, `/sessions/:id/leave` | Join or leave with `{student}` |
 | GET | `/sessions/:id/participants` | Session participant list |
 | POST | `/sessions/:id/reserve` | Simulated reservation confirmation |

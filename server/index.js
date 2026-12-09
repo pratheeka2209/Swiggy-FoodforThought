@@ -363,18 +363,102 @@ function mergeSessions(db) {
 }
 function sessionView(s, viewerId) {
   const { memberIds, waitlistIds, hostId, ...safe } = s;
-  return { ...safe, people: s.members.length, members: [...s.members], waitlist: [...(s.waitlist || [])], viewerMember: !!memberIds?.includes(viewerId), viewerWaitlisted: !!waitlistIds?.includes(viewerId), viewerHost: !!hostId && hostId === viewerId };
+  return {
+    ...safe,
+    providerType: s.providerType || 'manual',
+    restaurantDetails: s.restaurantDetails || null,
+    people: s.members.length,
+    members: [...s.members],
+    waitlist: [...(s.waitlist || [])],
+    viewerMember: !!memberIds?.includes(viewerId),
+    viewerWaitlisted: !!waitlistIds?.includes(viewerId),
+    viewerHost: !!hostId && hostId === viewerId
+  };
 }
 app.get('/api/sessions', async (req, res, next) => {
   try { res.json(await inspectDb(db => mergeSessions(db).map(s => sessionView(s, req.user.id)))); } catch (error) { next(error); }
 });
 app.post('/api/sessions', async (req, res, next) => {
   try {
-    const { title, restaurant, cuisine, budget, capacity, department, interests, date, time, tag } = req.body || {};
+    const {
+      title, restaurant, cuisine, budget, capacity, department, interests, date, time, tag,
+      providerType, swiggyRestaurantId
+    } = req.body || {};
     const cap = Number(capacity), amount = Number(budget);
     if (clean(title).length < 3 || clean(title).length > 100 || clean(restaurant).length < 3 || clean(restaurant).length > 150) return fail(res, 400, 'Enter a table title and public restaurant.');
     if (!Number.isInteger(cap) || cap < 2 || cap > 12 || !Number.isFinite(amount) || amount < 1 || amount > 100000) return fail(res, 400, 'Choose a table size of 2–12 and a valid budget.');
-    const session = { id: id('s'), title: title.trim(), restaurant: restaurant.trim(), cuisine: clean(cuisine).slice(0, 60) || 'Any cuisine', budget: amount, time: clean(time || date).slice(0, 80) || 'Today', date: clean(date || time).slice(0, 80) || 'Today', capacity: cap, people: 1, members: [req.user.name], memberIds: [req.user.id], host: req.user.name, hostId: req.user.id, department: clean(department).slice(0, 80), interests: Array.isArray(interests) ? interests.filter(x => typeof x === 'string').slice(0, 20) : [], tag: clean(tag).slice(0, 80) || 'New table', emoji: '🍽️', status: 'open', waitlist: [], waitlistIds: [], createdAt: new Date().toISOString() };
+    const source = providerType === undefined ? 'manual' : providerType;
+    if (!['manual', 'swiggy'].includes(source)) return fail(res, 400, 'Choose a supported restaurant source.');
+
+    let restaurantName = restaurant.trim();
+    let restaurantDetails = null;
+    if (source === 'swiggy') {
+      const selectedId = clean(swiggyRestaurantId);
+      if (!selectedId || selectedId.length > 200) return fail(res, 400, 'Select a Swiggy restaurant from the search results.');
+      let result;
+      try {
+        result = await restaurantService.list(req.user.id, { query: restaurantName });
+      } catch (error) {
+        return handleFoodDiscoveryError(error, res, next);
+      }
+      const selected = result.restaurants.find(item => item.id === selectedId);
+      if (!selected) return fail(res, 400, 'That Swiggy restaurant is no longer in the search results. Search again.');
+      if (selected.availabilityStatus !== 'OPEN') return fail(res, 409, 'This restaurant is not currently listed as open for Swiggy delivery. Search for an open listing.');
+      if (typeof selected.name !== 'string' || !selected.name.trim()) return fail(res, 502, 'Swiggy did not return a valid restaurant name.');
+
+      restaurantName = selected.name.trim();
+      restaurantDetails = {
+        id: selected.id,
+        name: restaurantName,
+        cuisines: Array.isArray(selected.cuisines)
+          ? selected.cuisines.filter(value => typeof value === 'string').slice(0, 12).map(value => value.slice(0, 80))
+          : [],
+        ...(Number.isFinite(selected.avgRating) ? { avgRating: selected.avgRating } : {}),
+        ...(typeof selected.totalRatings === 'string' ? { totalRatings: selected.totalRatings.slice(0, 40) } : {}),
+        ...(typeof selected.costForTwo === 'string' ? { costForTwo: selected.costForTwo.slice(0, 80) } : {}),
+        ...(typeof selected.areaName === 'string' ? { areaName: selected.areaName.slice(0, 100) } : {}),
+        ...(Number.isFinite(selected.distanceKm) ? { distanceKm: selected.distanceKm } : {}),
+        ...(Number.isFinite(selected.deliveryTimeMinutes) ? { deliveryTimeMinutes: selected.deliveryTimeMinutes } : {}),
+        ...(typeof selected.deliveryTimeRange === 'string' ? { deliveryTimeRange: selected.deliveryTimeRange.slice(0, 40) } : {}),
+        ...(typeof selected.veg === 'boolean' ? { veg: selected.veg } : {}),
+        ...(typeof selected.offer === 'string' ? { offer: selected.offer.slice(0, 120) } : {}),
+        ...(typeof selected.imageUrl === 'string' && /^https?:\/\//i.test(selected.imageUrl)
+          ? { imageUrl: selected.imageUrl.slice(0, 1000) }
+          : {}),
+        availabilityStatus: selected.availabilityStatus,
+        ...(typeof selected.nextOpenTime === 'string' ? { nextOpenTime: selected.nextOpenTime.slice(0, 80) } : {})
+      };
+    }
+
+    const session = {
+      id: id('s'),
+      title: title.trim(),
+      restaurant: restaurantName,
+      providerType: source,
+      ...(source === 'swiggy' ? {
+        swiggyRestaurantId: restaurantDetails.id,
+        restaurantDetails,
+        restaurantSourceMode: swiggyConfig.mode
+      } : {}),
+      cuisine: clean(cuisine).slice(0, 60) || 'Any cuisine',
+      budget: amount,
+      time: clean(time || date).slice(0, 80) || 'Today',
+      date: clean(date || time).slice(0, 80) || 'Today',
+      capacity: cap,
+      people: 1,
+      members: [req.user.name],
+      memberIds: [req.user.id],
+      host: req.user.name,
+      hostId: req.user.id,
+      department: clean(department).slice(0, 80),
+      interests: Array.isArray(interests) ? interests.filter(x => typeof x === 'string').slice(0, 20) : [],
+      tag: clean(tag).slice(0, 80) || 'New table',
+      emoji: '🍽️',
+      status: 'open',
+      waitlist: [],
+      waitlistIds: [],
+      createdAt: new Date().toISOString()
+    };
     await transact(db => { db.sessions.push(session); });
     res.status(201).json(sessionView(session, req.user.id));
   } catch (error) { next(error); }
